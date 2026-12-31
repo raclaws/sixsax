@@ -1,0 +1,8 @@
+{
+  "name": "Cadence",
+  "description": "Local-first, keyboard-driven issue tracker built to prove sub-frame optimistic speed and unified command ergonomics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

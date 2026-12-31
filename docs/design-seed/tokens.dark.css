@@ -1,0 +1,57 @@
+/* Design Seed — Dark Theme Tokens
+ * Surfaces, hairline borders, and hover washes assume a dark palette.
+ * Create a parallel tokens.light.css to support a light theme without editing core.md.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces (layered depth without glow) */
+  --bg-frame: #0e0e10;
+  --bg-canvas: #131316;
+  --bg-surface-alt: #16161a;
+  --bg-group-header: #19191e;
+  --bg-overlay: #1c1c21;
+  --hover-row: rgba(255, 255, 255, 0.032);
+  --hover-header: #1e1e24;
+  --selected-row: rgba(94, 106, 210, 0.12);
+
+  /* Borders */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-group: rgba(255, 255, 255, 0.04);
+  --border-chip: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.11);
+
+  /* Text (WCAG AA >= 4.5:1 across all dark surfaces above) */
+  --text-primary: #e6e8ec;
+  --text-secondary: #a1a1aa;
+  --text-muted: #8b8e98;
+  --text-accent: #7c86e8;
+
+  /* Accent (fills, checkboxes, rails, active controls only — never raw text) */
+  --accent-fill: #5e6ad2;
+  --accent-fill-hover: #6a76de;
+  --focus-ring: rgba(124, 134, 232, 0.65);
+
+  /* Elevation */
+  --shadow-overlay:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 24px 56px -12px rgba(0, 0, 0, 0.78),
+    0 8px 20px -6px rgba(0, 0, 0, 0.52);
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --tracking-sans: -0.011em;
+  --features-sans: "cv02", "cv03", "cv04", "cv11";
+
+  /* Scale & Rhythm (default = calm, scannable; compact = opt-in density) */
+  --row-height-default: 44px;
+  --row-height-compact: 36px;
+  --group-header-height: 42px;
+  --chip-height: 24px;
+  --date-col-width: 56px;
+  --radius-control: 6px;
+  --radius-overlay: 10px;
+  --radius-chip: 9999px;
+}
