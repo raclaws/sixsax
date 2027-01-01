@@ -6,6 +6,7 @@ import {
   PRIORITY_META,
 } from '../data/seed';
 import { workspaceStore } from '../store/workspaceStore';
+import { isLabelVisibleInDomain } from '../store/storeHelpers';
 import {
   IssuePriority,
   ProjectMilestone,
@@ -23,7 +24,7 @@ interface CreateProjectModalProps {
   onClose: () => void;
 }
 
-type ActivePopover = 'template' | 'status' | 'priority' | 'labels' | null;
+type ActivePopover = 'domain' | 'template' | 'status' | 'priority' | 'labels' | null;
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -35,6 +36,15 @@ export const CreateProjectModal = observer(function CreateProjectModal({
   onClose,
 }: CreateProjectModalProps) {
   const defaults = workspaceStore.createProjectDefaults;
+  const domains = workspaceStore.orderedDomains;
+  const multiDomain = domains.length > 1;
+  const initialDomainId =
+    (defaults?.domainId && workspaceStore.domainsById.has(defaults.domainId)
+      ? defaults.domainId
+      : null) ??
+    workspaceStore.effectiveDomainId ??
+    workspaceStore.defaultDomainId;
+  const [domainId, setDomainId] = useState<string>(initialDomainId);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [overview, setOverview] = useState('');
@@ -115,6 +125,7 @@ export const CreateProjectModal = observer(function CreateProjectModal({
       overview,
       color,
       icon,
+      domainId,
       status,
       priority,
       health: defaults?.health ?? null,
@@ -130,11 +141,18 @@ export const CreateProjectModal = observer(function CreateProjectModal({
           createdMilestones[stub.milestoneIndex]
             ? createdMilestones[stub.milestoneIndex].id
             : null;
+        const subStatus = stub.status
+          ? workspaceStore.categoryDefaultStatusIdForDomain(
+              created.domainId ?? domainId,
+              workspaceStore.getStatusCategory(stub.status)
+            )
+          : workspaceStore.defaultIssueStatusIdForDomain(created.domainId ?? domainId);
         workspaceStore.createIssue({
           title: stub.title,
           description: stub.description ?? '',
-          status: stub.status ?? workspaceStore.defaultIssueStatusId,
+          status: subStatus,
           priority: stub.priority ?? priority,
+          domainId: created.domainId ?? domainId,
           projectId: created.id,
           milestoneId: msId,
           labels: stub.labels,
@@ -246,6 +264,61 @@ export const CreateProjectModal = observer(function CreateProjectModal({
           />
 
           <div ref={toolbarRef} className="flex flex-wrap items-center gap-2 pt-1">
+            {/* Domain Picker (when > 1 domain) */}
+            {multiDomain && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={`Project domain: ${workspaceStore.getDomain(domainId).name}`}
+                  onClick={() =>
+                    setOpenPopover((p) => (p === 'domain' ? null : 'domain'))
+                  }
+                  className="h-7 px-2.5 rounded-[6px] bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[12px] text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ProjectBadge
+                    color={workspaceStore.getDomain(domainId).color}
+                    icon={workspaceStore.getDomain(domainId).icon}
+                    fallbackKey={domainId}
+                    size="xs"
+                  />
+                  <span>{workspaceStore.getDomain(domainId).name}</span>
+                </button>
+                {openPopover === 'domain' && (
+                  <SearchablePicker
+                    ariaLabel="Select project domain"
+                    placeholder="Search domains..."
+                    direction="down"
+                    widthClassName="w-52"
+                    onClose={closePopoverAndRefocus}
+                    items={domains.map((d, idx) => ({
+                      id: d.id,
+                      label: d.name,
+                      sublabel: d.key,
+                      hotkey: idx < 9 ? String(idx + 1) : undefined,
+                      icon: (
+                        <ProjectBadge
+                          color={d.color}
+                          icon={d.icon}
+                          fallbackKey={d.id}
+                          size="xs"
+                        />
+                      ),
+                      isSelected: d.id === domainId,
+                    }))}
+                    onSelect={(item) => {
+                      setDomainId(item.id);
+                      setLabels((prev) =>
+                        prev.filter((id) => {
+                          const lbl = workspaceStore.labelsById.get(id);
+                          return lbl && isLabelVisibleInDomain(lbl, item.id);
+                        })
+                      );
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
             {/* Template Picker */}
             <div className="relative">
               <button
@@ -407,7 +480,7 @@ export const CreateProjectModal = observer(function CreateProjectModal({
                   showGroupHeaders
                   direction="down"
                   onClose={closePopoverAndRefocus}
-                  items={workspaceStore.projectLabels.map((lbl) => {
+                  items={workspaceStore.labelsForDomain('project', domainId).map((lbl) => {
                     const grp = lbl.groupId
                       ? workspaceStore.labelGroupsById.get(lbl.groupId)
                       : null;

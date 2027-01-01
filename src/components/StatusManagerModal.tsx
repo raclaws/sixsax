@@ -23,6 +23,7 @@ import {
   StatusMoveOrdering,
 } from '../types/issue';
 import { ProjectStatusIcon, StatusIcon } from './Icons';
+import { CompactSelect } from './ui/SharedPrimitives';
 
 interface StatusManagerModalProps {
   onClose: () => void;
@@ -138,6 +139,13 @@ export const StatusManagerModal = observer(function StatusManagerModal({
   initialScope = 'issue',
 }: StatusManagerModalProps) {
   const [scope, setScope] = useState<'issue' | 'project'>(initialScope);
+  const domains = workspaceStore.orderedDomains;
+  const [selectedDomainId, setSelectedDomainId] = useState<string>(
+    workspaceStore.effectiveDomainId || workspaceStore.defaultDomainId
+  );
+  const effectiveSelectedDomainId = domains.some((d) => d.id === selectedDomainId)
+    ? selectedDomainId
+    : workspaceStore.defaultDomainId;
   const [addingCategory, setAddingCategory] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
@@ -175,6 +183,7 @@ export const StatusManagerModal = observer(function StatusManagerModal({
         ? workspaceStore.createWorkflowState({
             name: newName,
             category: cat as StatusCategory,
+            domainId: effectiveSelectedDomainId,
             color: newColor,
             description: newDescription,
           })
@@ -227,7 +236,7 @@ export const StatusManagerModal = observer(function StatusManagerModal({
       ? STATUS_CATEGORY_ORDER.map((cat) => ({
           id: cat,
           meta: STATUS_CATEGORY_META[cat],
-          states: workspaceStore.workflowStatesByCategory(cat),
+          states: workspaceStore.workflowStatesByCategory(cat, effectiveSelectedDomainId),
           canSetDefault: cat === 'backlog' || cat === 'unstarted' || cat === 'started',
         }))
       : PROJECT_STATUS_CATEGORY_ORDER.map((cat) => ({
@@ -259,37 +268,60 @@ export const StatusManagerModal = observer(function StatusManagerModal({
                 : 'Project statuses track each project across your portfolio lifecycle.'}
             </p>
           </div>
-          <div
-            role="tablist"
-            aria-label="Status entity type"
-            className="inline-flex items-center p-0.5 rounded-[6px] bg-[#131316] border border-white/[0.07]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'issue'}
-              onClick={() => switchScope('issue')}
-              className={`h-6 px-2.5 rounded-[4px] text-[11px] font-medium cursor-pointer ${
-                scope === 'issue'
-                  ? 'bg-white/[0.1] text-zinc-100'
-                  : 'text-muted hover:text-zinc-300'
-              }`}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Status entity type"
+              className="inline-flex items-center p-0.5 rounded-[6px] bg-[#131316] border border-white/[0.07]"
             >
-              Issues ({workspaceStore.workflowStates.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'project'}
-              onClick={() => switchScope('project')}
-              className={`h-6 px-2.5 rounded-[4px] text-[11px] font-medium cursor-pointer ${
-                scope === 'project'
-                  ? 'bg-white/[0.1] text-zinc-100'
-                  : 'text-muted hover:text-zinc-300'
-              }`}
-            >
-              Projects ({workspaceStore.projectStatuses.length})
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'issue'}
+                onClick={() => switchScope('issue')}
+                className={`h-6 px-2.5 rounded-[4px] text-[11px] font-medium cursor-pointer ${
+                  scope === 'issue'
+                    ? 'bg-white/[0.1] text-zinc-100'
+                    : 'text-muted hover:text-zinc-300'
+                }`}
+              >
+                Issues ({workspaceStore.workflowStatesForDomain(effectiveSelectedDomainId).length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'project'}
+                onClick={() => switchScope('project')}
+                className={`h-6 px-2.5 rounded-[4px] text-[11px] font-medium cursor-pointer ${
+                  scope === 'project'
+                    ? 'bg-white/[0.1] text-zinc-100'
+                    : 'text-muted hover:text-zinc-300'
+                }`}
+              >
+                Projects ({workspaceStore.projectStatuses.length})
+              </button>
+            </div>
+            {scope === 'issue' && domains.length > 1 && (
+              <CompactSelect
+                ariaLabel="Filter issue statuses by domain"
+                value={effectiveSelectedDomainId}
+                onChange={(next) => {
+                  setSelectedDomainId(next);
+                  setAddingCategory(null);
+                  setEditingId(null);
+                }}
+                buttonClassName="h-7 text-[11px]"
+                options={domains.map((d) => ({
+                  value: d.id,
+                  label: `${d.name} (${d.key})`,
+                }))}
+              />
+            )}
+            {scope === 'project' && (
+              <span className="text-[11px] text-muted">
+                Workspace-wide
+              </span>
+            )}
           </div>
         </div>
         {!embedded && (

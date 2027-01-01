@@ -17,6 +17,7 @@ import {
   ProjectHealthIcon,
   ProjectStatusIcon,
 } from './Icons';
+import { ProjectBadge } from './ui/ProjectIconPicker';
 
 const PRIORITY_ORDER: IssuePriority[] = ['urgent', 'high', 'medium', 'low', 'none'];
 const PRIORITY_BAR_COLOR: Record<IssuePriority, string> = {
@@ -27,9 +28,9 @@ const PRIORITY_BAR_COLOR: Record<IssuePriority, string> = {
   none: '#8B8E98',
 };
 
-type RollupTab = 'health' | 'statuses' | 'priorities' | 'labels';
+type RollupTab = 'health' | 'statuses' | 'priorities' | 'labels' | 'domains';
 
-const TABS: DetailsDrawerTab[] = [
+const BASE_TABS: DetailsDrawerTab[] = [
   { id: 'health', label: 'Health' },
   { id: 'statuses', label: 'Statuses' },
   { id: 'priorities', label: 'Priorities' },
@@ -57,6 +58,12 @@ interface RollupRow {
 export const ProjectsViewDetailsDrawer = observer(
   function ProjectsViewDetailsDrawer() {
     const [tab, setTab] = useState<RollupTab>('health');
+    const multiDomain = workspaceStore.domains.length > 1;
+    const tabs: DetailsDrawerTab[] = multiDomain
+      ? [...BASE_TABS, { id: 'domains', label: 'Domains' }]
+      : BASE_TABS;
+    const effectiveTab: RollupTab =
+      tab === 'domains' && !multiDomain ? 'health' : tab;
     const projects = workspaceStore.filteredProjects;
     const total = projects.length;
 
@@ -78,7 +85,7 @@ export const ProjectsViewDetailsDrawer = observer(
 
     let rows: RollupRow[] = [];
 
-    if (tab === 'health') {
+    if (effectiveTab === 'health') {
       const counts = new Map<ProjectHealth | 'none', number>();
       for (const p of projects) {
         const key = p.health ?? 'none';
@@ -98,7 +105,31 @@ export const ProjectsViewDetailsDrawer = observer(
           />
         ),
       }));
-    } else if (tab === 'statuses') {
+    } else if (effectiveTab === 'domains') {
+      const counts = new Map<string, number>();
+      for (const p of projects) {
+        const domId = p.domainId ?? workspaceStore.defaultDomainId;
+        counts.set(domId, (counts.get(domId) ?? 0) + 1);
+      }
+      rows = workspaceStore.orderedDomains
+        .map((d) => ({
+          key: `domain:${d.id}`,
+          label: `${d.name} (${d.key})`,
+          count: counts.get(d.id) ?? 0,
+          field: 'domain' as const,
+          value: d.id,
+          barColor: d.color,
+          icon: (
+            <ProjectBadge
+              color={d.color}
+              icon={d.icon}
+              fallbackKey={d.id}
+              size="xs"
+            />
+          ),
+        }))
+        .filter((r) => r.count > 0 || isRuleActive(r.field, r.value));
+    } else if (effectiveTab === 'statuses') {
       const counts = new Map<ProjectStatus, number>();
       for (const p of projects) {
         counts.set(p.status, (counts.get(p.status) ?? 0) + 1);
@@ -121,7 +152,7 @@ export const ProjectsViewDetailsDrawer = observer(
           ),
         }))
         .filter((r) => r.count > 0 || isRuleActive(r.field, r.value));
-    } else if (tab === 'priorities') {
+    } else if (effectiveTab === 'priorities') {
       const counts = new Map<IssuePriority, number>();
       for (const p of projects) {
         counts.set(p.priority, (counts.get(p.priority) ?? 0) + 1);
@@ -191,8 +222,8 @@ export const ProjectsViewDetailsDrawer = observer(
         subtitle={String(total)}
         onClose={() => workspaceStore.toggleProjectsDetailsDrawer()}
         closeLabel="Hide projects details"
-        tabs={TABS}
-        activeTab={tab}
+        tabs={tabs}
+        activeTab={effectiveTab}
         onTabChange={(id) => setTab(id as RollupTab)}
         footer={
           total > 0 ? (

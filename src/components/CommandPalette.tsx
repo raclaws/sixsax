@@ -67,6 +67,8 @@ export function CommandPalette({
       for (const issue of workspaceStore.allIssuesSorted) {
         if (
           issue.id.toLowerCase().includes(q) ||
+          issue.identifier.toLowerCase().includes(q) ||
+          issue.previousIdentifiers.some((alias) => alias.toLowerCase().includes(q)) ||
           issue.title.toLowerCase().includes(q)
         ) {
           result.push({ kind: 'issue', issue });
@@ -253,7 +255,7 @@ export function CommandPalette({
                         className="w-3.5 h-3.5 shrink-0"
                       />
                       <span className="font-mono text-[11px] text-muted shrink-0 tabular-nums">
-                        {issue.id}
+                        {issue.identifier}
                       </span>
                       <span className="truncate">{issue.title}</span>
                     </span>

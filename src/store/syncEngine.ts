@@ -1,6 +1,7 @@
-import { DEFAULT_WORKFLOW_STATES } from '../data/seed';
+import { DEFAULT_DOMAINS, DEFAULT_WORKFLOW_STATES } from '../data/seed';
 import {
   CustomView,
+  DomainDef,
   IssueData,
   IssuePriority,
   IssueStatus,
@@ -23,7 +24,11 @@ import {
   normalizeWorkflowState,
   validateWorkspaceSnapshot,
 } from './db';
-import { normalizeProjectStatus } from './storeHelpers';
+import {
+  normalizeDomain,
+  normalizeProjectStatus,
+  resolveDomainList,
+} from './storeHelpers';
 
 export interface SyncDirectoryHandle {
   kind: 'directory';
@@ -450,6 +455,31 @@ export function mergeWorkspaceSnapshots(
   }
   const mergedProjectStatuses = Array.from(projectStatusMap.values());
 
+  const domainMap = new Map<string, DomainDef>();
+  for (const dRaw of local.domains ?? []) {
+    const d = normalizeDomain(dRaw);
+    domainMap.set(d.id, d);
+  }
+  for (const dRaw of remote.domains ?? []) {
+    const r = normalizeDomain(dRaw);
+    const existing = domainMap.get(r.id);
+    if (!existing) {
+      domainMap.set(r.id, r);
+    } else {
+      const remoteNewer =
+        (r.updatedAt ?? remoteExportedAt) > (existing.updatedAt ?? localExportedAt);
+      const winner = remoteNewer ? r : existing;
+      domainMap.set(r.id, {
+        ...winner,
+        nextIssueNumber: Math.max(existing.nextIssueNumber, r.nextIssueNumber),
+      });
+    }
+  }
+  const hasDomains = (local.domains?.length ?? 0) > 0 || (remote.domains?.length ?? 0) > 0;
+  const mergedDomains = hasDomains
+    ? resolveDomainList(Array.from(domainMap.values()), DEFAULT_DOMAINS)
+    : [];
+
   const mergedIssues = Array.from(issueMap.values()).sort(
     (a, b) => b.number - a.number
   );
@@ -458,6 +488,7 @@ export function mergeWorkspaceSnapshots(
     merged: {
       version: 2,
       exportedAt: Date.now(),
+      ...(mergedDomains.length > 0 ? { domains: mergedDomains } : {}),
       projects: Array.from(projectMap.values()),
       ...(hasWorkflowStates ? { workflowStates: normalizedMergedStates } : {}),
       ...(mergedProjectStatuses.length > 0 ? { projectStatuses: mergedProjectStatuses } : {}),

@@ -5,11 +5,13 @@ import {
   Download,
   FileText,
   FolderGit2,
+  Layers,
   Tag,
   Upload,
   X,
 } from 'lucide-react';
 import { workspaceStore } from '../store/workspaceStore';
+import { DomainManagerModal } from './DomainManagerModal';
 import { LabelManagerModal } from './LabelManagerModal';
 import { StatusManagerModal } from './StatusManagerModal';
 import { SyncVaultModal } from './SyncVaultModal';
@@ -22,10 +24,11 @@ interface SettingsModalProps {
 }
 
 const TABS: {
-  id: 'statuses' | 'labels' | 'templates' | 'sync';
+  id: 'domains' | 'statuses' | 'labels' | 'templates' | 'sync';
   label: string;
   icon: typeof CircleDot;
 }[] = [
+  { id: 'domains', label: 'Domains', icon: Layers },
   { id: 'statuses', label: 'Statuses', icon: CircleDot },
   { id: 'labels', label: 'Labels', icon: Tag },
   { id: 'templates', label: 'Templates', icon: FileText },
@@ -118,6 +121,10 @@ export const SettingsModal = observer(function SettingsModal({
 
           {/* Right Settings Content */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+            {activeTab === 'domains' && (
+              <DomainManagerModal embedded onClose={onClose} />
+            )}
+
             {activeTab === 'statuses' && (
               <StatusManagerModal embedded onClose={onClose} />
             )}

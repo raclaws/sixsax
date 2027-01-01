@@ -9,6 +9,7 @@ import {
   Inbox,
   Keyboard,
   Layers,
+  LogOut,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -21,6 +22,7 @@ import {
 import { getShortcutTokens } from '../actions/registry';
 import { workspaceStore } from '../store/workspaceStore';
 import { ActionDef, ViewId } from '../types/issue';
+import { useOptionalAuth } from './AuthContext';
 import { KbdTokens } from './Icons';
 import { ProjectBadge } from './ui/ProjectIconPicker';
 
@@ -65,7 +67,17 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
   const collapsed = workspaceStore.sidebarCollapsed;
   const [viewRenameDraft, setViewRenameDraft] = useState('');
   const [favoritesOpen, setFavoritesOpen] = useState(true);
+  const [collapsedDomains, setCollapsedDomains] = useState<Record<string, boolean>>({});
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const viewRenameCancelRef = useRef(false);
+  const authCtx = useOptionalAuth();
+  const signedInUser = authCtx?.user ?? null;
+  const domains = workspaceStore.orderedDomains;
+  const multiDomain = domains.length > 1;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [signedInUser?.photoURL]);
 
   useEffect(() => {
     if (!renamingViewId) return;
@@ -77,6 +89,11 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
   }, [renamingViewId]);
 
   const hasConnectedSync = Boolean(workspaceStore.connectedFolderName);
+  const userInitial = (
+    signedInUser?.displayName?.trim()[0] ||
+    signedInUser?.email?.trim()[0] ||
+    'U'
+  ).toUpperCase();
 
   if (collapsed) {
     return (
@@ -203,6 +220,17 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
           >
             <Keyboard className="w-4 h-4" />
           </button>
+          {signedInUser && authCtx && (
+            <button
+              type="button"
+              onClick={() => void authCtx.signOut()}
+              title={`Sign out (${signedInUser.email ?? 'Account'})`}
+              aria-label="Sign out"
+              className="w-8 h-8 rounded-[6px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -458,12 +486,12 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
         {/* Workspace Primary Navigation */}
         <div className="space-y-0.5">
           <div className="px-2 pb-1 text-[11px] font-medium text-muted">Workspace</div>
-          {PRIMARY_NAV_ITEMS.map((item) => {
+          {PRIMARY_NAV_ITEMS.filter((item) => !multiDomain || item.id === 'triage').map((item) => {
             const Icon = item.icon;
             const isActive =
               item.id === 'active'
-                ? isIssuesSectionActive
-                : workspaceStore.activeView === item.id;
+                ? isIssuesSectionActive && (!multiDomain || workspaceStore.activeDomainId === null)
+                : workspaceStore.activeView === item.id && workspaceStore.activeDomainId === null;
             const tokens = getShortcutTokens(actions, item.actionId);
             const count = item.actionableCount ? counts[item.id] : 0;
 
@@ -471,7 +499,7 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => workspaceStore.setView(item.id)}
+                onClick={() => workspaceStore.setView(item.id, undefined, { domainId: null })}
                 className={`group w-full h-7.5 px-2 rounded-[6px] flex items-center justify-between text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-white/[0.08] text-zinc-100 font-medium'
@@ -504,11 +532,37 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
             );
           })}
 
+          {multiDomain && (
+            <button
+              type="button"
+              onClick={() => workspaceStore.setView('active', undefined, { domainId: null })}
+              className={`group w-full h-7.5 px-2 rounded-[6px] flex items-center justify-between text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                isIssuesSectionActive && workspaceStore.activeDomainId === null
+                  ? 'bg-white/[0.08] text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Layers
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isIssuesSectionActive && workspaceStore.activeDomainId === null
+                      ? 'text-zinc-100'
+                      : 'text-muted group-hover:text-zinc-300'
+                  }`}
+                />
+                <span className="truncate">All Issues</span>
+              </span>
+              <span className="hidden group-hover:inline-flex shrink-0">
+                <KbdTokens tokens={getShortcutTokens(actions, 'nav:active')} />
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={() => workspaceStore.setView('projects')}
+            onClick={() => workspaceStore.setView('projects', undefined, { domainId: null })}
             className={`group w-full h-7.5 px-2 rounded-[6px] flex items-center justify-between text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
-              isProjectsActive
+              isProjectsActive && (!multiDomain || workspaceStore.activeDomainId === null)
                 ? 'bg-white/[0.08] text-zinc-100 font-medium'
                 : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
             }`}
@@ -516,16 +570,108 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
             <span className="flex items-center gap-2 min-w-0">
               <FolderKanban
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  isProjectsActive ? 'text-zinc-100' : 'text-muted group-hover:text-zinc-300'
+                  isProjectsActive && (!multiDomain || workspaceStore.activeDomainId === null)
+                    ? 'text-zinc-100'
+                    : 'text-muted group-hover:text-zinc-300'
                 }`}
               />
-              <span className="truncate">Projects</span>
+              <span className="truncate">{multiDomain ? 'All Projects' : 'Projects'}</span>
             </span>
             <span className="hidden group-hover:inline-flex shrink-0">
               <KbdTokens tokens={getShortcutTokens(actions, 'nav:projects')} />
             </span>
           </button>
         </div>
+
+        {/* Scoped Domain Sections (visible when > 1 domain) */}
+        {multiDomain && (
+          <div className="space-y-2">
+            <div className="px-2 flex items-center justify-between">
+              <span className="text-[11px] font-medium text-muted">Domains</span>
+              <button
+                type="button"
+                onClick={() => workspaceStore.openSettings('domains')}
+                title="Manage domains"
+                aria-label="Manage domains"
+                className="p-0.5 rounded-[4px] text-muted hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
+            {domains.map((domain) => {
+              const isOpen = !collapsedDomains[domain.id];
+              const domainIssuesActive =
+                isIssuesSectionActive && workspaceStore.activeDomainId === domain.id;
+              const domainProjectsActive =
+                workspaceStore.activeView === 'projects' &&
+                workspaceStore.activeDomainId === domain.id;
+              return (
+                <div key={domain.id} className="space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCollapsedDomains((prev) => ({
+                        ...prev,
+                        [domain.id]: !prev[domain.id],
+                      }))
+                    }
+                    className="w-full h-7 px-2 rounded-[6px] flex items-center justify-between text-[12px] font-medium text-zinc-300 hover:text-zinc-100 hover:bg-white/[0.04] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <ProjectBadge
+                        color={domain.color}
+                        icon={domain.icon}
+                        fallbackKey={domain.id}
+                        size="xs"
+                      />
+                      <span className="truncate">{domain.name}</span>
+                      <span className="text-[10px] font-mono text-muted shrink-0">
+                        {domain.key}
+                      </span>
+                    </span>
+                    {isOpen ? (
+                      <ChevronDown className="w-3 h-3 text-muted shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3 text-muted shrink-0" />
+                    )}
+                  </button>
+                  {isOpen && (
+                    <div className="pl-5 space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          workspaceStore.setView('active', undefined, { domainId: domain.id })
+                        }
+                        className={`w-full h-7 px-2 rounded-[6px] flex items-center gap-2 text-[12px] transition-colors cursor-pointer ${
+                          domainIssuesActive
+                            ? 'bg-white/[0.08] text-zinc-100 font-medium'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <Layers className="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span className="truncate">Issues</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          workspaceStore.setView('projects', undefined, { domainId: domain.id })
+                        }
+                        className={`w-full h-7 px-2 rounded-[6px] flex items-center gap-2 text-[12px] transition-colors cursor-pointer ${
+                          domainProjectsActive
+                            ? 'bg-white/[0.08] text-zinc-100 font-medium'
+                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <FolderKanban className="w-3.5 h-3.5 text-muted shrink-0" />
+                        <span className="truncate">Projects</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Saved Custom Views Section (hidden when empty like Favorites) */}
         {workspaceStore.customViews.length > 0 && (
@@ -697,6 +843,46 @@ export const Sidebar = observer(function Sidebar({ actions }: SidebarProps) {
           </span>
           <KbdTokens tokens={getShortcutTokens(actions, 'help:shortcuts')} />
         </button>
+
+        {signedInUser && authCtx && (
+          <div className="pt-1.5 mt-1.5 border-t border-white/[0.05] px-2 py-1 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              {signedInUser.photoURL && !avatarFailed ? (
+                <img
+                  src={signedInUser.photoURL}
+                  alt={signedInUser.displayName || signedInUser.email || 'Account avatar'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarFailed(true)}
+                  className="w-6 h-6 rounded-full object-cover shrink-0 border border-white/[0.08]"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-full bg-white/[0.08] border border-white/[0.08] text-[11px] font-medium text-zinc-200 flex items-center justify-center shrink-0"
+                >
+                  {userInitial}
+                </span>
+              )}
+              <div className="min-w-0 leading-tight">
+                <div className="text-[12px] font-medium text-zinc-200 truncate">
+                  {signedInUser.displayName || signedInUser.email || 'Owner'}
+                </div>
+                <div className="text-[10px] text-muted truncate">
+                  {authCtx.workspace?.name || 'Personal'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void authCtx.signOut()}
+              title="Sign out"
+              aria-label="Sign out"
+              className="p-1.5 rounded-[5px] text-muted hover:text-zinc-100 hover:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

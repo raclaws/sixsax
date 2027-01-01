@@ -10,12 +10,27 @@ export type StatusMoveOrdering = 'first' | 'last' | 'none';
 
 export type IssueStatus = string;
 
+export interface DomainDef {
+  id: string;
+  name: string;
+  /** Unique uppercase 2-5 char prefix (e.g. ENG, OPS, HIR) */
+  key: string;
+  color: string;
+  icon?: string | null;
+  position: number;
+  description?: string;
+  isDefault?: boolean;
+  nextIssueNumber: number;
+  updatedAt?: number;
+}
+
 export interface WorkflowStateDef {
   id: string;
   name: string;
   color: string;
   category: StatusCategory;
   position: number;
+  domainId?: string;
   description?: string;
   isDefault?: boolean;
   hotkey?: string;
@@ -58,7 +73,7 @@ export type ViewId =
 
 export type LayoutMode = 'list' | 'board';
 
-export type GroupByMode = 'status' | 'priority' | 'project' | 'label' | 'none';
+export type GroupByMode = 'status' | 'priority' | 'project' | 'label' | 'domain' | 'none';
 
 export type SortByMode =
   | 'manual'
@@ -82,7 +97,7 @@ export type VisibleProperty =
   | 'updatedAt'
   | 'subIssues';
 
-export type FilterField = 'status' | 'priority' | 'project' | 'label' | 'dueDate';
+export type FilterField = 'status' | 'priority' | 'project' | 'label' | 'domain' | 'dueDate';
 
 export type FilterOperator = 'is' | 'is_not';
 
@@ -115,6 +130,7 @@ export interface QuickCreateDefaults {
   status?: IssueStatus | null;
   priority?: IssuePriority | null;
   projectId?: string | null;
+  domainId?: string | null;
   labelId?: string | null;
   focused?: boolean;
 }
@@ -133,6 +149,7 @@ export interface ViewDisplayConfig {
 
 export type ProjectGroupByMode =
   | 'none'
+  | 'domain'
   | 'status'
   | 'priority'
   | 'health'
@@ -167,6 +184,7 @@ export interface ProjectDisplayConfig {
 }
 
 export type ProjectFilterField =
+  | 'domain'
   | 'status'
   | 'priority'
   | 'health'
@@ -186,6 +204,7 @@ export interface SavedProjectView {
   id: string;
   name: string;
   color: string;
+  domainId?: string | null;
   filters: ProjectFilterRule[];
   display: ProjectDisplayConfig;
   searchQuery?: string;
@@ -193,6 +212,7 @@ export interface SavedProjectView {
 }
 
 export interface CreateProjectDefaults {
+  domainId?: string | null;
   status?: ProjectStatus;
   priority?: IssuePriority;
   health?: ProjectHealth | null;
@@ -204,6 +224,7 @@ export interface CustomView {
   id: string;
   name: string;
   color: string;
+  domainId?: string | null;
   filters: FilterRule[];
   display: ViewDisplayConfig;
   createdAt: number;
@@ -220,6 +241,8 @@ export type PickerMode =
   | 'parent'
   | 'relation'
   | 'duplicate'
+  | 'domain'
+  | 'projectDomain'
   | 'projectStatus'
   | 'projectPriority'
   | 'projectTargetDate'
@@ -255,6 +278,7 @@ export interface ProjectMilestone {
 export interface Project {
   id: string;
   name: string;
+  domainId?: string;
   color: string;
   icon?: string | null;
   description: string;
@@ -276,6 +300,8 @@ export interface LabelGroupDef {
   id: string;
   name: string;
   scope: LabelScope;
+  /** null/undefined = Workspace-shared across all domains */
+  domainId?: string | null;
   exclusive: boolean;
 }
 
@@ -284,6 +310,8 @@ export interface LabelDef {
   name: string;
   color: string;
   scope: LabelScope;
+  /** null/undefined = Workspace-shared across all domains */
+  domainId?: string | null;
   groupId?: string | null;
 }
 
@@ -296,6 +324,11 @@ export interface IssueNote {
 
 export interface IssueData {
   id: string;
+  /** Display key decoupled from immutable internal id (e.g. ENG-12, OPS-4) */
+  identifier?: string;
+  /** Previous display keys retained as aliases after domain moves or key renames */
+  previousIdentifiers?: string[];
+  domainId?: string;
   number: number;
   title: string;
   description: string;
@@ -328,6 +361,7 @@ export interface IssueTemplateSubIssueStub {
 export interface IssueTemplate {
   id: string;
   name: string;
+  domainId?: string | null;
   titlePrefix?: string;
   description: string;
   status: IssueStatus;
@@ -360,6 +394,7 @@ export interface ProjectTemplateIssueStub {
 export interface ProjectTemplate {
   id: string;
   name: string;
+  domainId?: string | null;
   color: string;
   icon?: string | null;
   description: string;
@@ -375,6 +410,7 @@ export interface ProjectTemplate {
 export interface WorkspaceSnapshot {
   version: 1 | 2;
   exportedAt: number;
+  domains?: DomainDef[];
   projects: Project[];
   workflowStates?: WorkflowStateDef[];
   projectStatuses?: ProjectStatusDef[];
@@ -392,6 +428,7 @@ export interface UndoEntry {
   label: string;
   previousIssues: IssueData[];
   createdIds?: string[];
+  previousDomains?: DomainDef[];
   previousProjects?: Project[];
   previousWorkflowStates?: WorkflowStateDef[];
   previousProjectStatuses?: ProjectStatusDef[];

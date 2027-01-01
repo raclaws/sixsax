@@ -78,6 +78,7 @@ const TOP_VIEW_TABS: {
 ];
 
 const FIELD_LABELS: Record<FilterRule['field'], string> = {
+  domain: 'Domain',
   status: 'Status',
   priority: 'Priority',
   project: 'Project',
@@ -102,6 +103,8 @@ function formatRuleValue(rule: FilterRule): string {
     case 'project':
       if (rule.value === 'none') return 'No project';
       return workspaceStore.projectsById.get(rule.value)?.name ?? rule.value;
+    case 'domain':
+      return workspaceStore.domainsById.get(rule.value)?.name ?? rule.value;
     case 'label':
       if (rule.value === 'none') return 'No label';
       return workspaceStore.labelsById.get(rule.value)?.name ?? rule.value;
@@ -1363,6 +1366,76 @@ const App = observer(function App() {
       )}
 
       {workspaceStore.pendingDeclineIds.length > 0 && <DeclineTriageModal />}
+
+      {workspaceStore.pendingMoveProjectDomain && (() => {
+        const pending = workspaceStore.pendingMoveProjectDomain;
+        const proj = workspaceStore.projectsById.get(pending.projectId);
+        const targetDom = workspaceStore.domainsById.get(pending.targetDomainId);
+        if (!proj || !targetDom) return null;
+        const issueCount = Array.from(workspaceStore.issuesById.values()).filter(
+          (i) => i.projectId === proj.id
+        ).length;
+        return (
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                workspaceStore.clearPendingMoveProjectDomain();
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-label={`Move ${proj.name} to ${targetDom.name}`}
+              className="w-full max-w-[420px] rounded-[10px] bg-[#1C1C21] border border-white/[0.12] cadence-overlay cadence-overlay-in overflow-hidden"
+            >
+              <div className="px-4 py-3 border-b border-white/[0.06] text-[13px] font-semibold text-zinc-100">
+                Move project to {targetDom.name}?
+              </div>
+              <div className="p-4 text-[12px] text-zinc-300 leading-relaxed space-y-2">
+                <p>
+                  <span className="font-medium text-zinc-100">{proj.name}</span> has{' '}
+                  <span className="font-mono tabular-nums text-zinc-100">
+                    {issueCount} {issueCount === 1 ? 'issue' : 'issues'}
+                  </span>
+                  . Should those issues move to{' '}
+                  <span className="font-medium text-zinc-100">{targetDom.name}</span> ({targetDom.key}) as well?
+                </p>
+                <p className="text-[11px] text-muted">
+                  Moving issues re-prefixes their identifiers and maps statuses by category.
+                </p>
+              </div>
+              <div className="px-4 py-3 border-t border-white/[0.06] bg-[#16161A] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => workspaceStore.clearPendingMoveProjectDomain()}
+                  className="h-7 px-3 rounded-[5px] text-[12px] text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.05] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    workspaceStore.moveProjectToDomain(proj.id, targetDom.id, false)
+                  }
+                  className="h-7 px-3 rounded-[5px] bg-white/[0.08] hover:bg-white/[0.14] text-[12px] text-zinc-100 cursor-pointer"
+                >
+                  Project only
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    workspaceStore.moveProjectToDomain(proj.id, targetDom.id, true)
+                  }
+                  className="h-7 px-3 rounded-[5px] bg-[#5E6AD2] hover:bg-[#6A76DE] text-[12px] font-medium text-white cursor-pointer"
+                >
+                  Move project &amp; issues
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {workspaceStore.contextMenu && <ContextMenu />}
 

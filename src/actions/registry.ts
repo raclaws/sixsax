@@ -210,6 +210,17 @@ export function buildActionRegistry(h: ActionHandlers): ActionDef[] {
       execute: () => h.openPicker('project'),
     },
     {
+      id: 'issue:domain',
+      label: 'Move to domain',
+      category: 'Issue',
+      keywords: ['domain', 'workspace', 'scope', 'move'],
+      shortcutDisplay: [],
+      requiresTarget: true,
+      isAvailable: (ctx) =>
+        ctx.activeView !== 'projects' && ctx.targetIds.length > 0,
+      execute: () => h.openPicker('domain'),
+    },
+    {
       id: 'issue:milestone',
       label: 'Set project milestone',
       category: 'Issue',

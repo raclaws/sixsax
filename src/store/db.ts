@@ -1,6 +1,8 @@
 import {
   ALL_DEFAULT_LABELS,
   createDefaultViewDisplay,
+  DEFAULT_DOMAIN_ID,
+  DEFAULT_DOMAINS,
   DEFAULT_ISSUE_TEMPLATES,
   DEFAULT_LABEL_GROUPS,
   DEFAULT_PROJECT_LABELS,
@@ -10,9 +12,16 @@ import {
   DEFAULT_WORKFLOW_STATES,
   generateSeedIssues,
 } from '../data/seed';
-import { normalizeProjectStatus, resolveProjectStatusList } from './storeHelpers';
+import {
+  isValidDomainKey,
+  normalizeDomain,
+  normalizeProjectStatus,
+  resolveDomainList,
+  resolveProjectStatusList,
+} from './storeHelpers';
 import {
   CustomView,
+  DomainDef,
   FavoriteItem,
   IssueData,
   IssuePriority,
@@ -67,6 +76,7 @@ const VALID_PRIORITIES = new Set<IssuePriority>([
 export type SyncMessage =
   | { type: 'UPSERT_ISSUES'; issues: IssueData[]; senderId: string }
   | { type: 'DELETE_ISSUES'; ids: string[]; senderId: string }
+  | { type: 'SYNC_DOMAINS'; domains: DomainDef[]; senderId: string }
   | { type: 'SYNC_PROJECTS'; projects: Project[]; senderId: string }
   | { type: 'SYNC_WORKFLOW_STATES'; workflowStates: WorkflowStateDef[]; senderId: string }
   | { type: 'SYNC_PROJECT_STATUSES'; projectStatuses: ProjectStatusDef[]; senderId: string }
@@ -88,6 +98,7 @@ export type SyncMessage =
   | {
       type: 'REPLACE_WORKSPACE';
       issues: IssueData[];
+      domains?: DomainDef[];
       projects: Project[];
       workflowStates?: WorkflowStateDef[];
       projectStatuses?: ProjectStatusDef[];
@@ -115,6 +126,7 @@ export function normalizeLabelGroup(
     id: raw.id,
     name: raw.name,
     scope: raw.scope === 'project' ? 'project' : 'issue',
+    domainId: typeof raw.domainId === 'string' && raw.domainId.trim() ? raw.domainId : null,
     exclusive: raw.exclusive ?? true,
   };
 }
@@ -137,6 +149,10 @@ export function normalizeWorkflowState(
       typeof raw.position === 'number' && Number.isFinite(raw.position)
         ? raw.position
         : fallbackIndex,
+    domainId:
+      typeof raw.domainId === 'string' && raw.domainId.trim()
+        ? raw.domainId
+        : DEFAULT_DOMAIN_ID,
     description:
       typeof raw.description === 'string' && raw.description.trim()
         ? raw.description.trim()
@@ -161,6 +177,7 @@ export function normalizeLabel(
     name: raw.name,
     color: typeof raw.color === 'string' && raw.color ? raw.color : '#5E6AD2',
     scope: raw.scope === 'project' ? 'project' : 'issue',
+    domainId: typeof raw.domainId === 'string' && raw.domainId.trim() ? raw.domainId : null,
     groupId: typeof raw.groupId === 'string' && raw.groupId ? raw.groupId : null,
   };
 }
@@ -193,6 +210,7 @@ export function normalizeIssueTemplate(
   return {
     id: raw.id,
     name: raw.name.trim() || 'Untitled template',
+    domainId: typeof raw.domainId === 'string' && raw.domainId.trim() ? raw.domainId : null,
     titlePrefix: typeof raw.titlePrefix === 'string' ? raw.titlePrefix : undefined,
     description: typeof raw.description === 'string' ? raw.description : '',
     status: typeof raw.status === 'string' && raw.status ? raw.status : 'todo',
@@ -226,6 +244,7 @@ export function normalizeProjectTemplate(
   return {
     id: raw.id,
     name: raw.name.trim() || 'Untitled project template',
+    domainId: typeof raw.domainId === 'string' && raw.domainId.trim() ? raw.domainId : null,
     color: typeof raw.color === 'string' && raw.color ? raw.color : '#5E6AD2',
     description: typeof raw.description === 'string' ? raw.description : '',
     overview: typeof raw.overview === 'string' ? raw.overview : '',
@@ -310,7 +329,12 @@ export function normalizeProject(
   return {
     id: p.id,
     name: p.name,
+    domainId:
+      typeof p.domainId === 'string' && p.domainId.trim()
+        ? p.domainId
+        : DEFAULT_DOMAIN_ID,
     color: p.color ?? '#5E6AD2',
+    icon: typeof p.icon === 'string' && p.icon.trim() ? p.icon.trim() : null,
     description: p.description ?? '',
     overview: typeof p.overview === 'string' ? p.overview : '',
     status: p.status ?? 'planned',
@@ -361,8 +385,26 @@ export function normalizeViewDisplay(
 }
 
 export function normalizeIssueData(raw: IssueData): IssueData {
+  const prev = Array.isArray(raw.previousIdentifiers)
+    ? Array.from(
+        new Set(
+          raw.previousIdentifiers.filter(
+            (v): v is string => typeof v === 'string' && v.trim().length > 0
+          )
+        )
+      )
+    : undefined;
   return {
     ...raw,
+    domainId:
+      typeof raw.domainId === 'string' && raw.domainId.trim()
+        ? raw.domainId
+        : DEFAULT_DOMAIN_ID,
+    identifier:
+      typeof raw.identifier === 'string' && raw.identifier.trim()
+        ? raw.identifier.trim()
+        : raw.id,
+    ...(prev && prev.length > 0 ? { previousIdentifiers: prev } : {}),
     milestoneId: raw.milestoneId ?? null,
     dueDate: raw.dueDate ?? null,
     estimate: raw.estimate ?? null,
@@ -391,6 +433,43 @@ export function validateWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot {
     throw new Error('Backup is missing a valid issues array');
   }
 
+  if (obj.domains !== undefined && !Array.isArray(obj.domains)) {
+    throw new Error('Backup domains field must be an array');
+  }
+  const seenDomainIds = new Set<string>();
+  const seenDomainKeys = new Set<string>();
+  let defaultDomainCount = 0;
+  const domains: DomainDef[] | undefined = Array.isArray(obj.domains)
+    ? obj.domains.map((d, idx) => {
+        if (!d || typeof d !== 'object' || Array.isArray(d)) {
+          throw new Error(`Domain at index ${idx} is malformed`);
+        }
+        const rec = d as Record<string, unknown>;
+        if (typeof rec.id !== 'string' || !rec.id.trim() || typeof rec.name !== 'string') {
+          throw new Error(`Domain at index ${idx} requires id and name`);
+        }
+        if (seenDomainIds.has(rec.id)) {
+          throw new Error(`Duplicate domain ID "${rec.id}"`);
+        }
+        seenDomainIds.add(rec.id);
+        const normalized = normalizeDomain(d as DomainDef, idx);
+        if (!isValidDomainKey(normalized.key)) {
+          throw new Error(`Domain "${normalized.name}" has invalid key "${normalized.key}"`);
+        }
+        if (seenDomainKeys.has(normalized.key)) {
+          throw new Error(`Duplicate domain key "${normalized.key}"`);
+        }
+        seenDomainKeys.add(normalized.key);
+        if (normalized.isDefault) {
+          defaultDomainCount++;
+          if (defaultDomainCount > 1) {
+            throw new Error('Backup domains cannot mark multiple domains as default');
+          }
+        }
+        return normalized;
+      })
+    : undefined;
+
   if (obj.workflowStates !== undefined && !Array.isArray(obj.workflowStates)) {
     throw new Error('Backup workflowStates field must be an array');
   }
@@ -400,7 +479,7 @@ export function validateWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot {
     'started',
   ]);
   const seenStateIds = new Set<string>();
-  let defaultStateCount = 0;
+  const defaultStateCountByDomain = new Map<string, number>();
 
   const workflowStates: WorkflowStateDef[] | undefined = Array.isArray(obj.workflowStates)
     ? obj.workflowStates.map((s, idx) => {
@@ -432,8 +511,10 @@ export function validateWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot {
               `Workflow state ${normalized.id} in category "${normalized.category}" cannot be default`
             );
           }
-          defaultStateCount++;
-          if (defaultStateCount > 1) {
+          const dKey = normalized.domainId ?? DEFAULT_DOMAIN_ID;
+          const nextCount = (defaultStateCountByDomain.get(dKey) ?? 0) + 1;
+          defaultStateCountByDomain.set(dKey, nextCount);
+          if (nextCount > 1) {
             throw new Error('Backup workflowStates cannot mark multiple states as default');
           }
         }
@@ -588,6 +669,7 @@ export function validateWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot {
   return {
     version: 2,
     exportedAt: typeof obj.exportedAt === 'number' ? obj.exportedAt : Date.now(),
+    ...(domains !== undefined ? { domains } : {}),
     projects,
     ...(workflowStates !== undefined ? { workflowStates } : {}),
     ...(projectStatuses !== undefined ? { projectStatuses } : {}),
@@ -699,6 +781,7 @@ async function runDbWrite(
 
 export async function loadOrSeedWorkspace(): Promise<{
   issues: IssueData[];
+  domains: DomainDef[];
   projects: Project[];
   workflowStates: WorkflowStateDef[];
   projectStatuses: ProjectStatusDef[];
@@ -713,6 +796,7 @@ export async function loadOrSeedWorkspace(): Promise<{
     const [
       existingIssues,
       metaInitialized,
+      storedDomains,
       storedProjects,
       storedWorkflowStates,
       storedProjectStatuses,
@@ -732,6 +816,12 @@ export async function loadOrSeedWorkspace(): Promise<{
         const tx = db.transaction(META_STORE, 'readonly');
         const req = tx.objectStore(META_STORE).get('initialized');
         req.onsuccess = () => resolve(Boolean(req.result?.value));
+        req.onerror = () => reject(req.error);
+      }),
+      new Promise<DomainDef[] | null>((resolve, reject) => {
+        const tx = db.transaction(META_STORE, 'readonly');
+        const req = tx.objectStore(META_STORE).get('domains');
+        req.onsuccess = () => resolve((req.result?.value as DomainDef[]) ?? null);
         req.onerror = () => reject(req.error);
       }),
       new Promise<Project[] | null>((resolve, reject) => {
@@ -786,16 +876,18 @@ export async function loadOrSeedWorkspace(): Promise<{
     ]);
 
     if (metaInitialized) {
+      const normalizedDomains = resolveDomainList(storedDomains, DEFAULT_DOMAINS);
       const normalizedStates =
         Array.isArray(storedWorkflowStates) && storedWorkflowStates.length > 0
           ? storedWorkflowStates.map((s, idx) => normalizeWorkflowState(s, idx))
-          : DEFAULT_WORKFLOW_STATES;
+          : DEFAULT_WORKFLOW_STATES.map((s, idx) => normalizeWorkflowState(s, idx));
       const normalizedProjectStatuses =
         Array.isArray(storedProjectStatuses) && storedProjectStatuses.length > 0
           ? storedProjectStatuses.map((s, idx) => normalizeProjectStatus(s, idx))
           : DEFAULT_PROJECT_STATUSES;
       return {
         issues: existingIssues.map(normalizeIssueData),
+        domains: normalizedDomains,
         projects: (storedProjects ?? DEFAULT_PROJECTS).map(normalizeProject),
         workflowStates: normalizedStates,
         projectStatuses: normalizedProjectStatuses,
@@ -807,24 +899,31 @@ export async function loadOrSeedWorkspace(): Promise<{
       };
     }
 
-    const seededIssues = generateSeedIssues(1000);
+    const seededIssues = generateSeedIssues(1000).map(normalizeIssueData);
+    const seededProjects = DEFAULT_PROJECTS.map(normalizeProject);
+    const seededStates = DEFAULT_WORKFLOW_STATES.map((s, idx) =>
+      normalizeWorkflowState(s, idx)
+    );
+    const seededDomains = DEFAULT_DOMAINS.map((d) => ({ ...d }));
     await replaceWorkspaceDatabase(
       seededIssues,
-      DEFAULT_PROJECTS,
+      seededProjects,
       ALL_DEFAULT_LABELS,
       [],
       {},
       DEFAULT_LABEL_GROUPS,
       [],
-      DEFAULT_WORKFLOW_STATES,
+      seededStates,
       DEFAULT_ISSUE_TEMPLATES,
       DEFAULT_PROJECT_TEMPLATES,
-      DEFAULT_PROJECT_STATUSES
+      DEFAULT_PROJECT_STATUSES,
+      seededDomains
     );
     return {
       issues: seededIssues,
-      projects: DEFAULT_PROJECTS,
-      workflowStates: DEFAULT_WORKFLOW_STATES,
+      domains: seededDomains,
+      projects: seededProjects,
+      workflowStates: seededStates,
       projectStatuses: DEFAULT_PROJECT_STATUSES,
       labels: ALL_DEFAULT_LABELS,
       labelGroups: DEFAULT_LABEL_GROUPS,
@@ -837,9 +936,12 @@ export async function loadOrSeedWorkspace(): Promise<{
       console.warn('[cadence:db] Failed to load workspace from IndexedDB:', err);
     }
     return {
-      issues: generateSeedIssues(1000),
-      projects: DEFAULT_PROJECTS,
-      workflowStates: DEFAULT_WORKFLOW_STATES,
+      issues: generateSeedIssues(1000).map(normalizeIssueData),
+      domains: DEFAULT_DOMAINS.map((d) => ({ ...d })),
+      projects: DEFAULT_PROJECTS.map(normalizeProject),
+      workflowStates: DEFAULT_WORKFLOW_STATES.map((s, idx) =>
+        normalizeWorkflowState(s, idx)
+      ),
       projectStatuses: DEFAULT_PROJECT_STATUSES,
       labels: ALL_DEFAULT_LABELS,
       labelGroups: DEFAULT_LABEL_GROUPS,
@@ -867,6 +969,12 @@ export async function deleteIssuesBatch(ids: string[]): Promise<void> {
     for (const id of ids) {
       store.delete(id);
     }
+  });
+}
+
+export async function persistDomains(domains: DomainDef[]): Promise<void> {
+  await runDbWrite(META_STORE, (tx) => {
+    tx.objectStore(META_STORE).put({ key: 'domains', value: domains });
   });
 }
 
@@ -951,7 +1059,8 @@ export async function replaceWorkspaceDatabase(
   workflowStates: WorkflowStateDef[] = DEFAULT_WORKFLOW_STATES,
   issueTemplates: IssueTemplate[] = DEFAULT_ISSUE_TEMPLATES,
   projectTemplates: ProjectTemplate[] = DEFAULT_PROJECT_TEMPLATES,
-  projectStatuses: ProjectStatusDef[] = DEFAULT_PROJECT_STATUSES
+  projectStatuses: ProjectStatusDef[] = DEFAULT_PROJECT_STATUSES,
+  domains: DomainDef[] = DEFAULT_DOMAINS
 ): Promise<void> {
   await runDbWrite([ISSUES_STORE, META_STORE], (tx) => {
     const issuesStore = tx.objectStore(ISSUES_STORE);
@@ -964,6 +1073,7 @@ export async function replaceWorkspaceDatabase(
 
     metaStore.put({ key: 'initialized', value: true });
     metaStore.put({ key: 'schemaVersion', value: 2 });
+    metaStore.put({ key: 'domains', value: domains });
     metaStore.put({ key: 'projects', value: projects });
     metaStore.put({ key: 'workflowStates', value: workflowStates });
     metaStore.put({ key: 'projectStatuses', value: projectStatuses });

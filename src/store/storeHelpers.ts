@@ -3,6 +3,7 @@ import {
   PROJECT_STATUS_CATEGORY_ORDER,
 } from '../data/seed';
 import {
+  DomainDef,
   LabelDef,
   LabelGroupDef,
   ProjectStatusCategory,
@@ -130,3 +131,146 @@ export function toSlugId(prefix: string, name: string): string {
     .slice(0, 28);
   return `${prefix}_${base || 'item'}_${Math.random().toString(36).slice(2, 6)}`;
 }
+
+export const DOMAIN_KEY_REGEX = /^[A-Z0-9]{2,5}$/;
+
+export function normalizeDomainKey(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 5);
+}
+
+export function isValidDomainKey(key: string): boolean {
+  return DOMAIN_KEY_REGEX.test(key);
+}
+
+export function normalizeDomain(
+  raw: Partial<DomainDef> & { id: string; name: string },
+  fallbackIndex = 0
+): DomainDef {
+  const normalizedKey = normalizeDomainKey(raw.key || raw.name || 'DOM');
+  const safeKey =
+    normalizedKey.length >= 2
+      ? normalizedKey
+      : (normalizedKey + 'XX').slice(0, 2);
+  return {
+    id: raw.id,
+    name: raw.name.trim() || safeKey,
+    key: safeKey,
+    color: typeof raw.color === 'string' && raw.color ? raw.color : '#5E6AD2',
+    icon: typeof raw.icon === 'string' && raw.icon.trim() ? raw.icon.trim() : null,
+    position:
+      typeof raw.position === 'number' && Number.isFinite(raw.position)
+        ? raw.position
+        : fallbackIndex,
+    description:
+      typeof raw.description === 'string' && raw.description.trim()
+        ? raw.description.trim()
+        : undefined,
+    isDefault: raw.isDefault === true ? true : undefined,
+    nextIssueNumber:
+      typeof raw.nextIssueNumber === 'number' &&
+      Number.isFinite(raw.nextIssueNumber) &&
+      raw.nextIssueNumber >= 1
+        ? Math.floor(raw.nextIssueNumber)
+        : 1,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : undefined,
+  };
+}
+
+export function resolveDomainList(
+  raw: DomainDef[] | null | undefined,
+  fallbackDefault: DomainDef[]
+): DomainDef[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return fallbackDefault.map((d) => ({ ...d }));
+  }
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: DomainDef[] = [];
+  raw.forEach((d, idx) => {
+    if (!d || typeof d.id !== 'string' || typeof d.name !== 'string') return;
+    if (seenIds.has(d.id)) return;
+    const norm = normalizeDomain(d, idx);
+    let key = norm.key;
+    let attempt = 1;
+    while (seenKeys.has(key)) {
+      const suffix = String(attempt++);
+      key = `${norm.key.slice(0, 5 - suffix.length)}${suffix}`;
+    }
+    seenIds.add(norm.id);
+    seenKeys.add(key);
+    out.push({ ...norm, key });
+  });
+  if (out.length === 0) return fallbackDefault.map((d) => ({ ...d }));
+  if (!out.some((d) => d.isDefault)) {
+    out[0] = { ...out[0], isDefault: true };
+  }
+  return out;
+}
+
+export function pickStateForCategory(
+  states: WorkflowStateDef[],
+  category: StatusCategory,
+  preferredStateId?: string
+): WorkflowStateDef | undefined {
+  if (preferredStateId) {
+    const exact = states.find((s) => s.id === preferredStateId);
+    if (exact) return exact;
+  }
+  const matching = states
+    .filter((s) => s.category === category)
+    .sort((a, b) => a.position - b.position);
+  return matching.find((s) => s.isDefault) ?? matching[0] ?? states.find((s) => s.isDefault) ?? states[0];
+}
+
+export function createWorkflowStatesForDomain(
+  domainId: string,
+  baseStates: WorkflowStateDef[],
+  useBareIds = false
+): WorkflowStateDef[] {
+  return baseStates.map((s) => ({
+    ...s,
+    id: useBareIds ? s.id : `${domainId}_${s.id}`,
+    domainId,
+  }));
+}
+
+export function isLabelVisibleInDomain(
+  label: Pick<LabelDef, 'domainId'>,
+  domainId: string | null | undefined
+): boolean {
+  if (!label.domainId) return true; // Workspace-shared
+  if (!domainId) return true; // Cross-domain view
+  return label.domainId === domainId;
+}
+
+export function sanitizeLabelIdsForDomain(
+  labelIds: string[],
+  labelsById: Map<string, LabelDef>,
+  targetDomainId: string
+): string[] {
+  return labelIds.filter((id) => {
+    const lbl = labelsById.get(id);
+    if (!lbl) return false;
+    return !lbl.domainId || lbl.domainId === targetDomainId;
+  });
+}
+
+export function renameIdentifierPrefix(
+  identifier: string,
+  oldKey: string,
+  newKey: string
+): string {
+  const prefix = `${oldKey}-`;
+  if (identifier.startsWith(prefix)) {
+    return `${newKey}-${identifier.slice(prefix.length)}`;
+  }
+  return identifier;
+}
+

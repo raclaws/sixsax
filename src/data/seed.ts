@@ -1,4 +1,5 @@
 import {
+  DomainDef,
   IssueData,
   IssuePriority,
   IssueStatus,
@@ -19,6 +20,21 @@ import {
   VisibleProperty,
   WorkflowStateDef,
 } from '../types/issue';
+
+export const DEFAULT_DOMAIN_ID = 'dom_general';
+
+export const DEFAULT_DOMAINS: DomainDef[] = [
+  {
+    id: DEFAULT_DOMAIN_ID,
+    name: 'General',
+    key: 'ENG',
+    color: '#5E6AD2',
+    icon: 'layers',
+    position: 0,
+    isDefault: true,
+    nextIssueNumber: 1001,
+  },
+];
 
 const DAY_MS = 24 * 3600 * 1000;
 

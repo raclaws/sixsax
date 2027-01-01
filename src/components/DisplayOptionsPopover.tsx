@@ -25,6 +25,7 @@ interface DisplayOptionsPopoverProps {
 const ISSUE_GROUP_OPTIONS: { id: GroupByMode; label: string }[] = [
   { id: 'status', label: 'Status' },
   { id: 'priority', label: 'Priority' },
+  { id: 'domain', label: 'Domain' },
   { id: 'project', label: 'Project' },
   { id: 'label', label: 'Label' },
   { id: 'none', label: 'No grouping' },
@@ -34,6 +35,7 @@ const PROJECT_GROUP_OPTIONS: { id: ProjectGroupByMode; label: string }[] = [
   { id: 'none', label: 'No grouping' },
   { id: 'status', label: 'Status' },
   { id: 'priority', label: 'Priority' },
+  { id: 'domain', label: 'Domain' },
   { id: 'health', label: 'Health' },
   { id: 'labelGroup', label: 'Label group' },
 ];
@@ -50,6 +52,7 @@ export const DisplayOptionsPopover = observer(function DisplayOptionsPopover({
 }: DisplayOptionsPopoverProps) {
   const effectiveMode =
     mode ?? (workspaceStore.activeView === 'projects' ? 'projects' : 'issues');
+  const multiDomain = workspaceStore.domains.length > 1;
 
   if (effectiveMode === 'projects') {
     const pDisplay = workspaceStore.currentProjectDisplay;
@@ -131,7 +134,7 @@ export const DisplayOptionsPopover = observer(function DisplayOptionsPopover({
                   }}
                   className="appearance-none h-7 pl-2.5 pr-7 rounded-[6px] bg-white/[0.04] hover:bg-white/[0.07] border border-white/[0.08] text-[12px] text-zinc-200 focus:outline-none cursor-pointer transition-colors"
                 >
-                  {PROJECT_GROUP_OPTIONS.map((g) => (
+                  {PROJECT_GROUP_OPTIONS.filter((g) => g.id !== 'domain' || multiDomain).map((g) => (
                     <option key={g.id} value={g.id} className="bg-[#1C1C21] text-zinc-200">
                       {g.label}
                     </option>
@@ -334,7 +337,7 @@ export const DisplayOptionsPopover = observer(function DisplayOptionsPopover({
                       groupBy: val,
                     })
                   }
-                  options={ISSUE_GROUP_OPTIONS.map((g) => ({
+                  options={ISSUE_GROUP_OPTIONS.filter((g) => g.id !== 'domain' || multiDomain).map((g) => ({
                     value: g.id,
                     label: g.label,
                   }))}

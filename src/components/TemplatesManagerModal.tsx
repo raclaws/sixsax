@@ -25,7 +25,7 @@ import {
 } from '../types/issue';
 import { PriorityIcon, ProjectStatusIcon, StatusIcon } from './Icons';
 import { SearchablePicker } from './SearchablePicker';
-import { ColorSwatchPicker, getNormalizedShortcutKey } from './ui/SharedPrimitives';
+import { ColorSwatchPicker, CompactSelect, getNormalizedShortcutKey } from './ui/SharedPrimitives';
 
 interface TemplatesManagerModalProps {
   onClose: () => void;
@@ -62,6 +62,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     workspaceStore.issueTemplates[0]?.id ?? null
   );
   const [itName, setItName] = useState('');
+  const [itDomainId, setItDomainId] = useState<string>('');
   const [itPrefix, setItPrefix] = useState('');
   const [itDesc, setItDesc] = useState('');
   const [itStatus, setItStatus] = useState<IssueStatus>(
@@ -79,6 +80,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     workspaceStore.projectTemplates[0]?.id ?? null
   );
   const [ptName, setPtName] = useState('');
+  const [ptDomainId, setPtDomainId] = useState<string>('');
   const [ptDesc, setPtDesc] = useState('');
   const [ptOverview, setPtOverview] = useState('');
   const [ptColor, setPtColor] = useState(CURATED_COLORS[0]);
@@ -105,6 +107,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     );
     if (tpl) {
       setItName(tpl.name);
+      setItDomainId(tpl.domainId ?? '');
       setItPrefix(tpl.titlePrefix ?? '');
       setItDesc(tpl.description);
       setItStatus(tpl.status);
@@ -115,6 +118,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
       setItSubIssues(tpl.subIssues.map((s) => ({ ...s })));
     } else if (selectedIssueTplId === null) {
       setItName('');
+      setItDomainId('');
       setItPrefix('');
       setItDesc('');
       setItStatus(workspaceStore.defaultIssueStatusId);
@@ -132,6 +136,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     );
     if (tpl) {
       setPtName(tpl.name);
+      setPtDomainId(tpl.domainId ?? '');
       setPtDesc(tpl.description);
       setPtOverview(tpl.overview);
       setPtColor(tpl.color);
@@ -142,6 +147,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
       setPtStarterIssues(tpl.starterIssues.map((s) => ({ ...s })));
     } else if (selectedProjectTplId === null) {
       setPtName('');
+      setPtDomainId('');
       setPtDesc('');
       setPtOverview('');
       setPtColor(CURATED_COLORS[0]);
@@ -158,6 +164,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     const saved = workspaceStore.upsertIssueTemplate({
       id: selectedIssueTplId ?? undefined,
       name: itName.trim(),
+      domainId: itDomainId || null,
       titlePrefix: itPrefix || undefined,
       description: itDesc,
       status: itStatus,
@@ -175,6 +182,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     const saved = workspaceStore.upsertProjectTemplate({
       id: selectedProjectTplId ?? undefined,
       name: ptName.trim(),
+      domainId: ptDomainId || null,
       color: ptColor,
       description: ptDesc,
       overview: ptOverview,
@@ -241,9 +249,56 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
     }
   };
 
+  const domains = workspaceStore.orderedDomains;
+  const effectiveItDomainId = itDomainId || workspaceStore.defaultDomainId;
+  const itWorkflowStates = itDomainId
+    ? workspaceStore.orderedWorkflowStatesForDomain(effectiveItDomainId)
+    : workspaceStore.orderedWorkflowStatesForDomain(workspaceStore.defaultDomainId);
+  const itAvailableProjects = itDomainId
+    ? workspaceStore.activeProjects.filter((p) => p.domainId === itDomainId)
+    : workspaceStore.activeProjects;
+  const itAvailableLabels = itDomainId
+    ? workspaceStore.labelsForDomain('issue', itDomainId)
+    : workspaceStore.issueLabels;
   const itStatusDef = workspaceStore.getStatusDef(itStatus);
   const itProject = itProjectId ? workspaceStore.projectsById.get(itProjectId) : null;
   const ptStatusLabel = workspaceStore.getProjectStatusDef(ptStatus).name;
+
+  const handleIssueTemplateDomainChange = (nextDomainId: string) => {
+    setItDomainId(nextDomainId);
+    const targetDomainId = nextDomainId || workspaceStore.defaultDomainId;
+    const currentDef = workspaceStore.getStatusDef(itStatus);
+    const domainStates = workspaceStore.orderedWorkflowStatesForDomain(targetDomainId);
+    if (!domainStates.some((s) => s.id === itStatus)) {
+      const mappedId = workspaceStore.categoryDefaultStatusIdForDomain(
+        targetDomainId,
+        currentDef.category
+      );
+      if (mappedId) setItStatus(mappedId);
+    }
+    if (nextDomainId && itProjectId) {
+      const proj = workspaceStore.projectsById.get(itProjectId);
+      if (proj && proj.domainId !== nextDomainId) {
+        setItProjectId(null);
+      }
+    }
+    if (nextDomainId) {
+      const allowedLabelIds = new Set(
+        workspaceStore.labelsForDomain('issue', nextDomainId).map((l) => l.id)
+      );
+      setItLabels((prev) => prev.filter((id) => allowedLabelIds.has(id)));
+    }
+  };
+
+  const handleProjectTemplateDomainChange = (nextDomainId: string) => {
+    setPtDomainId(nextDomainId);
+    if (nextDomainId) {
+      const allowedLabelIds = new Set(
+        workspaceStore.labelsForDomain('project', nextDomainId).map((l) => l.id)
+      );
+      setPtLabels((prev) => prev.filter((id) => allowedLabelIds.has(id)));
+    }
+  };
 
   const content = (
     <div
@@ -423,6 +478,22 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
             </div>
 
             <div className="flex flex-wrap items-end gap-2.5">
+              {domains.length > 1 && (
+                <div className="space-y-1">
+                  <span className="text-[11px] text-muted block">Domain</span>
+                  <CompactSelect
+                    ariaLabel="Issue template domain"
+                    value={itDomainId}
+                    onChange={handleIssueTemplateDomainChange}
+                    buttonClassName="h-8 text-[12px]"
+                    options={[
+                      { value: '', label: 'Shared (all domains)' },
+                      ...domains.map((d) => ({ value: d.id, label: d.name })),
+                    ]}
+                  />
+                </div>
+              )}
+
               {/* Status Picker */}
               <div className="relative space-y-1">
                 <span className="text-[11px] text-muted block">Status</span>
@@ -448,7 +519,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
                     placeholder="Search status..."
                     direction="down"
                     widthClassName="w-56"
-                    items={workspaceStore.orderedWorkflowStates.map((s) => ({
+                    items={itWorkflowStates.map((s) => ({
                       id: s.id,
                       label: s.name,
                       sublabel: s.description,
@@ -532,7 +603,7 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
                         hotkey: '0',
                         isSelected: itProjectId === null,
                       },
-                      ...workspaceStore.activeProjects.map((p, idx) => ({
+                      ...itAvailableProjects.map((p, idx) => ({
                         id: p.id,
                         label: p.name,
                         hotkey: idx < 9 ? String(idx + 1) : undefined,
@@ -602,11 +673,11 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
               />
             </label>
 
-            {workspaceStore.issueLabels.length > 0 && (
+            {itAvailableLabels.length > 0 && (
               <div className="space-y-1.5">
                 <span className="text-[11px] font-medium text-muted block">Labels</span>
                 <div className="flex flex-wrap gap-1.5">
-                  {workspaceStore.issueLabels.map((lbl) => {
+                  {itAvailableLabels.map((lbl) => {
                     const active = itLabels.includes(lbl.id);
                     return (
                       <button
@@ -822,6 +893,22 @@ export const TemplatesManagerModal = observer(function TemplatesManagerModal({
             </div>
 
             <div className="flex flex-wrap items-end gap-2.5">
+              {domains.length > 1 && (
+                <div className="space-y-1">
+                  <span className="text-[11px] text-muted block">Domain</span>
+                  <CompactSelect
+                    ariaLabel="Project template domain"
+                    value={ptDomainId}
+                    onChange={handleProjectTemplateDomainChange}
+                    buttonClassName="h-8 text-[12px]"
+                    options={[
+                      { value: '', label: 'Shared (all domains)' },
+                      ...domains.map((d) => ({ value: d.id, label: d.name })),
+                    ]}
+                  />
+                </div>
+              )}
+
               {/* Project Template Status Picker */}
               <div className="relative space-y-1">
                 <span className="text-[11px] text-muted block">Status</span>

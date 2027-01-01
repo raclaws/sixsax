@@ -16,10 +16,12 @@ import {
 } from 'lucide-react';
 import { ESTIMATE_POINTS, PRIORITY_META } from '../data/seed';
 import { workspaceStore } from '../store/workspaceStore';
+import { isLabelVisibleInDomain } from '../store/storeHelpers';
 import { IssuePriority, IssueStatus, IssueTemplate } from '../types/issue';
 import { PriorityIcon, StatusIcon } from './Icons';
 import { SearchablePicker } from './SearchablePicker';
 import { CalendarMonthGrid } from './ui/DatePicker';
+import { ProjectBadge } from './ui/ProjectIconPicker';
 import { getNormalizedShortcutKey, toDateInputValue } from './ui/SharedPrimitives';
 import {
   dateFromLocalStr,
@@ -32,6 +34,7 @@ interface QuickCreateModalProps {
 }
 
 type ActiveSubPopover =
+  | 'domain'
   | 'template'
   | 'status'
   | 'priority'
@@ -51,15 +54,8 @@ export const QuickCreateModal = observer(function QuickCreateModal({
   onClose,
 }: QuickCreateModalProps) {
   const defaults = workspaceStore.quickCreateDefaults;
-  const defaultStatus: IssueStatus =
-    defaults?.status ??
-    (workspaceStore.activeView === 'triage'
-      ? workspaceStore.getCategoryDefaultStatusId('triage')
-      : workspaceStore.activeView === 'backlog'
-        ? workspaceStore.getCategoryDefaultStatusId('backlog')
-        : workspaceStore.defaultIssueStatusId);
-
-  const defaultPriority: IssuePriority = defaults?.priority ?? 'medium';
+  const domains = workspaceStore.orderedDomains;
+  const multiDomain = domains.length > 1;
 
   const defaultProject =
     defaults?.projectId !== undefined
@@ -68,8 +64,27 @@ export const QuickCreateModal = observer(function QuickCreateModal({
         ? workspaceStore.activeProjectId
         : null;
 
+  const initialDomainId =
+    (defaults?.domainId && workspaceStore.domainsById.has(defaults.domainId)
+      ? defaults.domainId
+      : null) ??
+    (defaultProject ? workspaceStore.projectsById.get(defaultProject)?.domainId : null) ??
+    workspaceStore.effectiveDomainId ??
+    workspaceStore.defaultDomainId;
+
+  const defaultStatus: IssueStatus =
+    defaults?.status ??
+    (workspaceStore.activeView === 'triage'
+      ? workspaceStore.categoryDefaultStatusIdForDomain(initialDomainId, 'triage')
+      : workspaceStore.activeView === 'backlog'
+        ? workspaceStore.categoryDefaultStatusIdForDomain(initialDomainId, 'backlog')
+        : workspaceStore.defaultIssueStatusIdForDomain(initialDomainId));
+
+  const defaultPriority: IssuePriority = defaults?.priority ?? 'medium';
+
   const defaultLabels = defaults?.labelId ? [defaults.labelId] : [];
 
+  const [domainId, setDomainId] = useState<string>(initialDomainId);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<IssueStatus>(defaultStatus);
@@ -95,16 +110,53 @@ export const QuickCreateModal = observer(function QuickCreateModal({
     dialogRef.current?.focus();
   };
 
+  const switchDomain = (nextDomainId: string) => {
+    if (nextDomainId === domainId) return;
+    setDomainId(nextDomainId);
+    const curCat = workspaceStore.getStatusCategory(status);
+    setStatus(workspaceStore.categoryDefaultStatusIdForDomain(nextDomainId, curCat));
+    setLabels((prev) =>
+      prev.filter((id) => {
+        const lbl = workspaceStore.labelsById.get(id);
+        return lbl && isLabelVisibleInDomain(lbl, nextDomainId);
+      })
+    );
+    if (projectId) {
+      const proj = workspaceStore.projectsById.get(projectId);
+      if (proj && (proj.domainId ?? workspaceStore.defaultDomainId) !== nextDomainId) {
+        setProjectId(null);
+        setMilestoneId(null);
+      }
+    }
+  };
+
   const applyTemplate = (tpl: IssueTemplate) => {
     setAppliedTemplate(tpl);
     if (tpl.titlePrefix && !title.startsWith(tpl.titlePrefix)) {
       setTitle(tpl.titlePrefix + title);
     }
     setDescription(tpl.description);
-    setStatus(tpl.status);
+    const targetDom = domainId;
+    const tplStatusCat = workspaceStore.getStatusCategory(tpl.status);
+    const tplStatusDef = workspaceStore.workflowStatesById.get(tpl.status);
+    const resolvedStatus =
+      tplStatusDef && (tplStatusDef.domainId ?? workspaceStore.defaultDomainId) === targetDom
+        ? tpl.status
+        : workspaceStore.categoryDefaultStatusIdForDomain(targetDom, tplStatusCat);
+    setStatus(resolvedStatus);
     setPriority(tpl.priority);
-    if (tpl.projectId !== null) setProjectId(tpl.projectId);
-    setLabels([...tpl.labels]);
+    if (tpl.projectId !== null) {
+      const proj = workspaceStore.projectsById.get(tpl.projectId);
+      if (proj && (proj.domainId ?? workspaceStore.defaultDomainId) === targetDom) {
+        setProjectId(tpl.projectId);
+      }
+    }
+    setLabels(
+      tpl.labels.filter((id) => {
+        const lbl = workspaceStore.labelsById.get(id);
+        return lbl && isLabelVisibleInDomain(lbl, targetDom);
+      })
+    );
     setEstimate(tpl.estimate);
   };
 
@@ -172,6 +224,7 @@ export const QuickCreateModal = observer(function QuickCreateModal({
       description,
       status,
       priority,
+      domainId,
       projectId,
       milestoneId,
       dueDate,
@@ -181,11 +234,18 @@ export const QuickCreateModal = observer(function QuickCreateModal({
 
     if (appliedTemplate && appliedTemplate.subIssues.length > 0) {
       for (const stub of appliedTemplate.subIssues) {
+        const subStatus = stub.status
+          ? workspaceStore.categoryDefaultStatusIdForDomain(
+              created.domainId,
+              workspaceStore.getStatusCategory(stub.status)
+            )
+          : workspaceStore.defaultIssueStatusIdForDomain(created.domainId);
         workspaceStore.createIssue({
           title: stub.title,
           description: '',
-          status: stub.status ?? workspaceStore.defaultIssueStatusId,
+          status: subStatus,
           priority: stub.priority ?? priority,
+          domainId: created.domainId,
           projectId,
           milestoneId,
           parentId: created.id,
@@ -285,7 +345,55 @@ export const QuickCreateModal = observer(function QuickCreateModal({
               <SquarePen className="w-3.5 h-3.5 text-zinc-300" />
               <span>Issue</span>
             </span>
-            <span className="text-[11px] font-mono text-muted shrink-0">SOLO</span>
+            {multiDomain ? (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={`Domain: ${workspaceStore.getDomain(domainId).name}`}
+                  onClick={() =>
+                    setOpenPopover((p) => (p === 'domain' ? null : 'domain'))
+                  }
+                  className="h-6 px-2 rounded-[6px] bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-200 cursor-pointer shrink-0"
+                >
+                  <ProjectBadge
+                    color={workspaceStore.getDomain(domainId).color}
+                    icon={workspaceStore.getDomain(domainId).icon}
+                    fallbackKey={domainId}
+                    size="xs"
+                  />
+                  <span>{workspaceStore.getDomain(domainId).key}</span>
+                </button>
+                {openPopover === 'domain' && (
+                  <SearchablePicker
+                    ariaLabel="Select domain"
+                    placeholder="Search domains..."
+                    direction="down"
+                    widthClassName="w-52"
+                    onClose={closePopoverAndRefocus}
+                    items={domains.map((d, idx) => ({
+                      id: d.id,
+                      label: d.name,
+                      sublabel: d.key,
+                      hotkey: idx < 9 ? String(idx + 1) : undefined,
+                      icon: (
+                        <ProjectBadge
+                          color={d.color}
+                          icon={d.icon}
+                          fallbackKey={d.id}
+                          size="xs"
+                        />
+                      ),
+                      isSelected: d.id === domainId,
+                    }))}
+                    onSelect={(item) => switchDomain(item.id)}
+                  />
+                )}
+              </div>
+            ) : (
+              <span className="text-[11px] font-mono text-muted shrink-0">
+                {workspaceStore.getDomain(domainId).key}
+              </span>
+            )}
             {appliedTemplate && (
               <span className="h-5 px-2 rounded-[4px] bg-[#5E6AD2]/18 border border-[#5E6AD2]/35 text-[11px] text-[#B4BCF9] inline-flex items-center gap-1 truncate">
                 <FileText className="w-3 h-3 shrink-0" />
@@ -440,7 +548,7 @@ export const QuickCreateModal = observer(function QuickCreateModal({
                     ariaLabel="Select issue status"
                     placeholder="Search status..."
                     onClose={closePopoverAndRefocus}
-                    items={workspaceStore.orderedWorkflowStates.map((s, idx) => ({
+                    items={workspaceStore.orderedWorkflowStatesForDomain(domainId).map((s, idx) => ({
                       id: s.id,
                       label: s.name,
                       sublabel: s.description,
@@ -561,8 +669,26 @@ export const QuickCreateModal = observer(function QuickCreateModal({
                       })),
                     ]}
                     onSelect={(item) => {
-                      setProjectId(item.id === '__none__' ? null : item.id);
+                      const nextProjId = item.id === '__none__' ? null : item.id;
+                      setProjectId(nextProjId);
                       setMilestoneId(null);
+                      if (nextProjId) {
+                        const proj = workspaceStore.projectsById.get(nextProjId);
+                        const projDomainId = proj?.domainId ?? workspaceStore.defaultDomainId;
+                        if (projDomainId !== domainId) {
+                          setDomainId(projDomainId);
+                          const curCat = workspaceStore.getStatusCategory(status);
+                          setStatus(
+                            workspaceStore.categoryDefaultStatusIdForDomain(projDomainId, curCat)
+                          );
+                          setLabels((prev) =>
+                            prev.filter((id) => {
+                              const lbl = workspaceStore.labelsById.get(id);
+                              return lbl && isLabelVisibleInDomain(lbl, projDomainId);
+                            })
+                          );
+                        }
+                      }
                     }}
                   />
                 )}
@@ -673,7 +799,7 @@ export const QuickCreateModal = observer(function QuickCreateModal({
                     multiSelect
                     showGroupHeaders
                     onClose={closePopoverAndRefocus}
-                    items={workspaceStore.issueLabels.map((lbl) => {
+                    items={workspaceStore.labelsForDomain('issue', domainId).map((lbl) => {
                       const grp = lbl.groupId
                         ? workspaceStore.labelGroupsById.get(lbl.groupId)
                         : null;

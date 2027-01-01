@@ -20,6 +20,7 @@ import {
   StatusIcon,
 } from './Icons';
 import { OverlayPopover } from './OverlayPopover';
+import { ProjectBadge } from './ui/ProjectIconPicker';
 
 interface FilterBuilderPopoverProps {
   onClose: () => void;
@@ -37,6 +38,7 @@ interface FilterValueOption {
 const ISSUE_FIELD_DEFS: { field: FilterField; label: string }[] = [
   { field: 'status', label: 'Status' },
   { field: 'priority', label: 'Priority' },
+  { field: 'domain', label: 'Domain' },
   { field: 'project', label: 'Project' },
   { field: 'label', label: 'Label' },
   { field: 'dueDate', label: 'Due date' },
@@ -45,6 +47,7 @@ const ISSUE_FIELD_DEFS: { field: FilterField; label: string }[] = [
 const PROJECT_FIELD_DEFS: { field: ProjectFilterField; label: string }[] = [
   { field: 'status', label: 'Status' },
   { field: 'priority', label: 'Priority' },
+  { field: 'domain', label: 'Domain' },
   { field: 'health', label: 'Health' },
   { field: 'label', label: 'Label' },
   { field: 'targetDate', label: 'Target date' },
@@ -60,7 +63,10 @@ export const FilterBuilderPopover = observer(function FilterBuilderPopover({
     mode ?? (workspaceStore.activeView === 'projects' ? 'projects' : 'issues');
   const isProjects = effectiveMode === 'projects';
 
-  const fieldDefs = isProjects ? PROJECT_FIELD_DEFS : ISSUE_FIELD_DEFS;
+  const multiDomain = workspaceStore.domains.length > 1;
+  const fieldDefs = (isProjects ? PROJECT_FIELD_DEFS : ISSUE_FIELD_DEFS).filter(
+    (f) => f.field !== 'domain' || multiDomain
+  );
 
   const [selectedField, setSelectedField] = useState<string | null>(null);
   const [operator, setOperator] = useState<FilterOperator>('is');
@@ -96,6 +102,18 @@ export const FilterBuilderPopover = observer(function FilterBuilderPopover({
             />
           ),
         });
+      }
+
+      if (multiDomain) {
+        for (const d of workspaceStore.orderedDomains) {
+          list.push({
+            field: 'domain',
+            fieldLabel: 'Domain',
+            value: d.id,
+            label: `${d.name} (${d.key})`,
+            icon: <ProjectBadge color={d.color} icon={d.icon} fallbackKey={d.id} size="xs" />,
+          });
+        }
       }
 
       for (const p of Object.keys(PRIORITY_META) as IssuePriority[]) {
@@ -226,6 +244,18 @@ export const FilterBuilderPopover = observer(function FilterBuilderPopover({
       });
     }
 
+    if (multiDomain) {
+      for (const d of workspaceStore.orderedDomains) {
+        list.push({
+          field: 'domain',
+          fieldLabel: 'Domain',
+          value: d.id,
+          label: `${d.name} (${d.key})`,
+          icon: <ProjectBadge color={d.color} icon={d.icon} fallbackKey={d.id} size="xs" />,
+        });
+      }
+    }
+
     list.push({
       field: 'project',
       fieldLabel: 'Project',
@@ -302,6 +332,8 @@ export const FilterBuilderPopover = observer(function FilterBuilderPopover({
     workspaceStore.labelGroups,
     workspaceStore.workflowStates,
     workspaceStore.projectStatuses,
+    workspaceStore.domains,
+    multiDomain,
   ]);
 
   const q = query.trim().toLowerCase();

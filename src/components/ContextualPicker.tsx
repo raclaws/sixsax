@@ -131,8 +131,14 @@ export const ContextualPicker = observer(function ContextualPicker({
 
   const options = useMemo<PickerOption[]>(() => {
     if (mode === 'status') {
+      const targetDomainId =
+        singleIssue?.domainId ??
+        (targetIds.length > 0
+          ? workspaceStore.issuesById.get(targetIds[0])?.domainId ??
+            workspaceStore.effectiveDomainId
+          : workspaceStore.effectiveDomainId);
       let regularHotkeyIdx = 0;
-      return workspaceStore.orderedWorkflowStates.map((s) => {
+      return workspaceStore.orderedWorkflowStatesForDomain(targetDomainId).map((s) => {
         const autoHotkey =
           s.category === 'triage'
             ? '0'
@@ -164,6 +170,68 @@ export const ContextualPicker = observer(function ContextualPicker({
           },
         };
       });
+    }
+
+    if (mode === 'domain' || mode === 'projectDomain') {
+      const currentDomainId =
+        mode === 'projectDomain'
+          ? targetProject?.domainId ?? workspaceStore.defaultDomainId
+          : singleIssue?.domainId ?? null;
+      return workspaceStore.orderedDomains.map((d, idx) => ({
+        id: d.id,
+        label: d.name,
+        sublabel: d.key,
+        hotkey: idx < 9 ? String(idx + 1) : undefined,
+        icon: <ProjectBadge color={d.color} icon={d.icon} fallbackKey={d.id} size="xs" />,
+        isSelected: currentDomainId === d.id,
+        apply: () => {
+          if (mode === 'projectDomain' && targetProject) {
+            workspaceStore.requestMoveProjectToDomain(targetProject.id, d.id);
+          } else {
+            workspaceStore.moveIssuesToDomain(targetIds, d.id);
+          }
+          onClose();
+        },
+        preview: () => {
+          const dCounts = workspaceStore.domainCounts(d.id);
+          const dStates = workspaceStore.orderedWorkflowStatesForDomain(d.id);
+          return (
+            <div className="space-y-3 text-[12px]">
+              <div className="flex items-start gap-2.5">
+                <ProjectBadge color={d.color} icon={d.icon} fallbackKey={d.id} size="md" className="mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold text-zinc-100 leading-snug">
+                    {d.name}
+                  </div>
+                  <div className="text-[11px] font-mono text-muted mt-0.5">
+                    {d.key}
+                    {d.isDefault ? ' · Default' : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="border-t border-white/[0.06] pt-2.5 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted">Issues</span>
+                  <span className="font-mono tabular-nums text-zinc-200">{dCounts.issues}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted">Projects</span>
+                  <span className="font-mono tabular-nums text-zinc-200">{dCounts.projects}</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted">Workflow states</span>
+                  <span className="font-mono tabular-nums text-zinc-200">{dStates.length}</span>
+                </div>
+              </div>
+              {d.description && (
+                <p className="text-[11px] text-zinc-400 leading-relaxed border-t border-white/[0.06] pt-2.5">
+                  {d.description}
+                </p>
+              )}
+            </div>
+          );
+        },
+      }));
     }
 
     if (mode === 'priority') {
@@ -609,6 +677,7 @@ export const ContextualPicker = observer(function ContextualPicker({
           if (!q) return true;
           return (
             cand.id.toLowerCase().includes(q) ||
+            cand.identifier.toLowerCase().includes(q) ||
             cand.title.toLowerCase().includes(q)
           );
         })
@@ -629,7 +698,7 @@ export const ContextualPicker = observer(function ContextualPicker({
       const candidateOptions: PickerOption[] = candidates.map((cand) => ({
         id: cand.id,
         label: cand.title,
-        sublabel: cand.id,
+        sublabel: cand.identifier,
         icon: (
           <StatusIcon
             status={cand.status}
@@ -655,7 +724,7 @@ export const ContextualPicker = observer(function ContextualPicker({
           return (
             <div className="space-y-3 text-[12px]">
               <div>
-                <span className="font-mono text-[11px] text-muted">{cand.id}</span>
+                <span className="font-mono text-[11px] text-muted">{cand.identifier}</span>
                 <div className="text-[14px] font-semibold text-zinc-100 leading-snug mt-0.5">
                   {cand.title}
                 </div>
@@ -727,6 +796,7 @@ export const ContextualPicker = observer(function ContextualPicker({
           if (!q) return true;
           return (
             it.id.toLowerCase().includes(q) ||
+            it.identifier.toLowerCase().includes(q) ||
             it.title.toLowerCase().includes(q)
           );
         })
@@ -735,7 +805,7 @@ export const ContextualPicker = observer(function ContextualPicker({
       return candidates.map((cand) => ({
         id: cand.id,
         label: cand.title,
-        sublabel: cand.id,
+        sublabel: cand.identifier,
         icon:
           mode === 'duplicate' ? (
             <GitMerge className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -770,7 +840,7 @@ export const ContextualPicker = observer(function ContextualPicker({
           return (
             <div className="space-y-3 text-[12px]">
               <div>
-                <span className="font-mono text-[11px] text-muted">{cand.id}</span>
+                <span className="font-mono text-[11px] text-muted">{cand.identifier}</span>
                 <div className="text-[14px] font-semibold text-zinc-100 leading-snug mt-0.5">
                   {cand.title}
                 </div>
@@ -824,7 +894,8 @@ export const ContextualPicker = observer(function ContextualPicker({
 
     if (mode === 'projectLabels' && targetProject) {
       const groupsById = workspaceStore.labelGroupsById;
-      const ordered = [...workspaceStore.projectLabels].sort((a, b) => {
+      const projDomainId = targetProject.domainId ?? workspaceStore.defaultDomainId;
+      const ordered = [...workspaceStore.labelsForDomain('project', projDomainId)].sort((a, b) => {
         const ga = a.groupId ? groupsById.get(a.groupId)?.name ?? '' : '';
         const gb = b.groupId ? groupsById.get(b.groupId)?.name ?? '' : '';
         if (ga === gb) return 0;
@@ -856,7 +927,13 @@ export const ContextualPicker = observer(function ContextualPicker({
 
     // Issue Labels (reactive custom issue-scoped labels from WorkspaceStore)
     const groupsById = workspaceStore.labelGroupsById;
-    const orderedIssueLabels = [...workspaceStore.issueLabels].sort((a, b) => {
+    const issueDomainId =
+      singleIssue?.domainId ??
+      (targetIds.length > 0
+        ? workspaceStore.issuesById.get(targetIds[0])?.domainId ??
+          workspaceStore.effectiveDomainId
+        : workspaceStore.effectiveDomainId);
+    const orderedIssueLabels = [...workspaceStore.labelsForDomain('issue', issueDomainId)].sort((a, b) => {
       const ga = a.groupId ? groupsById.get(a.groupId)?.name ?? '' : '';
       const gb = b.groupId ? groupsById.get(b.groupId)?.name ?? '' : '';
       if (ga === gb) return 0;
@@ -903,21 +980,31 @@ export const ContextualPicker = observer(function ContextualPicker({
     workspaceStore.projects,
     workspaceStore.workflowStates,
     workspaceStore.projectStatuses,
+    workspaceStore.domains,
   ]);
 
   const isLabelMode = mode === 'labels' || mode === 'projectLabels';
   const isDateMode = mode === 'dueDate' || mode === 'projectTargetDate';
 
+  const labelTargetDomainId =
+    mode === 'projectLabels'
+      ? targetProject?.domainId ?? workspaceStore.defaultDomainId
+      : singleIssue?.domainId ??
+        (targetIds.length > 0
+          ? workspaceStore.issuesById.get(targetIds[0])?.domainId ??
+            workspaceStore.effectiveDomainId
+          : workspaceStore.effectiveDomainId);
+
   const labelGroupSummaries = useMemo(() => {
     if (!isLabelMode) return [];
     const scopeLabels =
       mode === 'projectLabels'
-        ? workspaceStore.projectLabels
-        : workspaceStore.issueLabels;
+        ? workspaceStore.labelsForDomain('project', labelTargetDomainId)
+        : workspaceStore.labelsForDomain('issue', labelTargetDomainId);
     const scopeGroups =
       mode === 'projectLabels'
-        ? workspaceStore.projectLabelGroups
-        : workspaceStore.issueLabelGroups;
+        ? workspaceStore.labelGroupsForDomain('project', labelTargetDomainId)
+        : workspaceStore.labelGroupsForDomain('issue', labelTargetDomainId);
 
     return scopeGroups
       .map((grp) => {
@@ -945,6 +1032,7 @@ export const ContextualPicker = observer(function ContextualPicker({
     mode,
     targetProject,
     targetIds,
+    labelTargetDomainId,
     workspaceStore.labels,
     workspaceStore.labelGroups,
   ]);
@@ -953,12 +1041,12 @@ export const ContextualPicker = observer(function ContextualPicker({
     if (!isLabelMode) return [];
     const scopeLabels =
       mode === 'projectLabels'
-        ? workspaceStore.projectLabels
-        : workspaceStore.issueLabels;
+        ? workspaceStore.labelsForDomain('project', labelTargetDomainId)
+        : workspaceStore.labelsForDomain('issue', labelTargetDomainId);
     return scopeLabels.filter(
       (l) => !l.groupId || !workspaceStore.labelGroupsById.has(l.groupId)
     );
-  }, [isLabelMode, mode, workspaceStore.labels, workspaceStore.labelGroups]);
+  }, [isLabelMode, mode, labelTargetDomainId, workspaceStore.labels, workspaceStore.labelGroups]);
 
   const useGroupedInlineLabels =
     isLabelMode &&
@@ -990,6 +1078,10 @@ export const ContextualPicker = observer(function ContextualPicker({
         return `Set priority for ${targetLabel}`;
       case 'project':
         return `Move ${targetLabel} to project`;
+      case 'domain':
+        return `Move ${targetLabel} to domain`;
+      case 'projectDomain':
+        return `Move ${targetProject?.name ?? 'project'} to domain`;
       case 'milestone':
         return `Set milestone for ${targetLabel}`;
       case 'dueDate':
@@ -1104,13 +1196,15 @@ export const ContextualPicker = observer(function ContextualPicker({
     !embedded &&
     !anchor &&
     (mode === 'project' ||
+      mode === 'domain' ||
+      mode === 'projectDomain' ||
       mode === 'milestone' ||
       mode === 'parent' ||
       mode === 'relation' ||
       mode === 'duplicate');
   const highlightedOpt = filtered[highlightIndex] ?? null;
   const contextChipLabel = singleIssue
-    ? `${singleIssue.id} · ${singleIssue.title}`
+    ? `${singleIssue.identifier} · ${singleIssue.title}`
     : targetProject
       ? targetProject.name
       : targetLabel;
@@ -1151,7 +1245,9 @@ export const ContextualPicker = observer(function ContextualPicker({
         ? 'Set priority...'
         : mode === 'project'
           ? 'Move to project...'
-          : mode === 'milestone'
+          : mode === 'domain' || mode === 'projectDomain'
+            ? 'Move to domain...'
+            : mode === 'milestone'
             ? 'Set milestone...'
             : mode === 'estimate'
               ? 'Set estimate...'

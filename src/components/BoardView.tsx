@@ -120,7 +120,7 @@ const BoardCard = observer(function BoardCard({
         <div className="flex items-center justify-between gap-2 min-h-[16px]">
           {visibleProps.has('id') ? (
             <span className="text-[11px] font-mono text-muted tabular-nums leading-none">
-              {issue.id}
+              {issue.identifier}
             </span>
           ) : (
             <span />

@@ -293,7 +293,7 @@ Cadence v1.0 already persists `IssueData.parentId`, `IssueModel.subIssues`, and 
 - [ ] **Scoped `Labels` & Issue `Statuses` Tabs:** Add domain scope filter (`All / Shared / <Domain>`) in `LabelManagerModal` (both `Issues` and `Projects` tabs, enforcing label-group domain consistency) and in `StatusManagerModal` **Issues** tab only (`Projects` stays workspace-wide).
 
 #### Sprint C2.3 (`v1.3d3`) — Navigation, Creation, Pickers & Move Flows
-- [ ] **Sidebar & Unified Daily Views:** Add collapsible per-domain sidebar sections (`Domain → Issues / Projects`) while keeping `Triage` and `Focus` unified across all domains.
+- [ ] **Sidebar & Unified Daily Views:** Add collapsible per-domain sidebar sections (`Domain → Issues / Projects`) while keeping `Triage` unified across all domains (`Focus` was removed earlier).
 - [ ] **Context-Aware Creation & Scoped Pickers:** Mandatory `domainId` pre-filled from active view/project in `QuickCreateModal` and `CreateProjectModal`; filter `L` / `S` / `F` / `⇧V` by active domain. Cross-domain `Group by Status` groups by canonical **category** (or `Domain`); single-domain shows exact custom states.
 - [ ] **Cross-Domain Move & Links:** Add **Move to domain** (`ContextMenu`, `IssueDetailPane`, `ProjectDetailsSidebar`, `⌘K`) via split-pane `SearchablePicker`. Keep cross-domain parent/blocker/duplicate links intact (show prefix/color in pickers), auto-map status by `category`, strip incompatible domain-only labels (`Z` undo), and optionally offer to move a project's issues when moving the project.
 
@@ -301,9 +301,9 @@ Cadence v1.0 already persists `IssueData.parentId`, `IssueModel.subIssues`, and 
 - [ ] **Domain-Aware Templates:** Filter/default templates by optional `domainId`; applying across domains maps `status` by canonical `category` and skips incompatible domain-only labels.
 - [ ] **Saved Views, `Details` Rollups & Tests:** Graceful fallback if a saved view's domain is deleted, domain rollup inside `Details` drawer, and regression tests covering migration, min-1 delete/reassign, label scoping, identifier aliases, and cross-domain moves.
 
-### Brand Note & UI Polish Pass (`v1.3p`, Can Run Before or After C2)
+### Brand Note & UI Polish Pass (`v1.3p`, Can Run Anytime)
 **Brand Idea — `Six`:**
-- [ ] **Rename visible brand `Cadence` → `Six`** *(pending confirmation)*: Replace Sidebar wordmark & custom geometric mark (subtle 6-node/hex mark echoing the 6 workflow categories) + `index.html` `<title>` / `og:title` and user-facing copy (e.g., error notices).
+- [ ] **Rename visible brand `Cadence` → `Six`** *(pending confirmation)*: Replace Sidebar wordmark, Login wordmark, & custom geometric mark (subtle 6-node/hex mark echoing the 6 workflow categories) + `index.html` `<title>` / `og:title` and user-facing copy (e.g., error notices).
 - [ ] **Preserve data compatibility:** Keep internal IndexedDB key (`cadence_solo_v1`), `localStorage` prefixes, and `.cadence-vault.json` reader compatible so existing local workspaces and backups load without migration friction.
 
 **Ordered UI Polish Phases:**
@@ -325,33 +325,62 @@ Cadence v1.0 already persists `IssueData.parentId`, `IssueModel.subIssues`, and 
   - Replace remaining native `<select>` dropdowns (`DisplayOptionsPopover`, `LabelManagerModal`, `IssueDetailPane`, `ContextualPicker`) with consistent styled menus/pickers; unify modal radii (`rounded-[10px]`), hairline border alphas (`white/[0.06]` / `[0.11]`), and resting control opacities (`opacity-60`).
   - Add consistent keyboard `:focus-visible` rings, smooth sidebar/drawer transitions, clean top-bar wrapping at narrow widths, and keep `check-design-rules.mjs --strict` at **0/0/0/0**.
 
-### Sprint D (`v1.4`, Postponed) — Initiatives, Customer/Entity & Sidebar Customization
-**Goal:** Optional portfolio grouping and customization, deferred until Domains (`Sprint C2`) lands.
+### Pre-Sprint Gate — Popper–Lakatos Review (Required Before Big Sprints)
+**Process:** See [`/docs/popper-lakatos-gate.md`](./popper-lakatos-gate.md) (Popper falsification → Lakatos core vs. belt → cost/risk/recurrence filter → real-user re-attack).  
+**Latest Audit (2026-12-31):** [`/docs/audit-popper-lakatos-c2.md`](./audit-popper-lakatos-c2.md) — C2 built & passing (17/17 files, 108/108 tests); high-leverage audit fixes deferred for next session:
+- [ ] **Fix-Now Batch (low cost, high data-loss/boundary risk):**
+  - Preserve/merge `labelGroups` in `syncEngine.ts`; add `savedProjectViews` & `projectsDisplay` to `WorkspaceSnapshot`, export/import, and `replaceWorkspaceDatabase`.
+  - Scope `triage` and `isDefault` uniqueness *per domain* in `mergeWorkspaceSnapshots`.
+  - Fix `deleteDomain` flush order (issues before `workflowStates`), persist/undo `savedProjectViews`, and clear/reassign dangling `domainId` on `issueTemplates`/`projectTemplates`.
+  - Fix `resolveIssueByKey` precedence (`identifier` → `id` → `previousIdentifiers`).
+  - Enforce domain checks in `patchIssues` (cross-domain status/project), `toggleLabelOnIssues`, and `CreateProjectModal.applyTemplate`.
+- [ ] **Deferred Until Recurrence / Multi-Device Need:** transactional multi-store IDB writes, delta-based undo/redo, tombstone sync & Vault-only split, DAG cycle checks, and Auth vs. Offline core decision.
+
+### Sprint P (`v1.4`, Planned — After C2 & Audit Fix-Now Batch) — Declarative Entity-Primitive Plugins
+**Goal:** Support non-work persistent primitives (e.g., `Person`, `Organization`, `Vendor`, `Asset`) as **data-only `.cadence-plugin.json` manifests** stored outside `src/`—keeping core Issues/Projects pure Linear while remaining safe, removable, and ready for multi-user/MCP. *(Full spec & security model: `/docs/plugin-architecture.md`.)*
+
+#### Sprint P1 (`v1.4a`) — Generic Storage, Manifest Validator & Reference Manifest
+- [ ] **One-Time IndexedDB Bump (`DB_VERSION` `2 → 3`):** Add `installedPlugins`, `entityRecords` (with `propertyUpdatedAt` per-field LWW timestamps), and `entityLinks` stores with zero future DB migrations required per plugin. Keep `IssueData` and `Project` untouched.
+- [ ] **Strict Validator & Security Baseline (`src/store/pluginStore.ts`):** Validate `manifestVersion`, regex IDs/keys (block `__proto__`, `constructor`, `prototype`), size/field/option caps (`≤64 KB`, no raw regexes), reserved namespaces (`core.*`, `builtin.*`), safe `lucide` icons, and `https?://` / `mailto:` URL rules.
+- [ ] **Sync, Backup & Undo Plumbing:** Add additive `SyncMessage` (`BroadcastChannel`) verbs, optional `WorkspaceSnapshot` fields (preserving `version: 1 | 2` compatibility), `UndoEntry` link/record snapshots, and pre-indexed reactive `Map` lookups (`linksBySource`, `linksByTarget`). Bundle `local.people` as an opt-in reference manifest.
+
+#### Sprint P2 (`v1.4b`) — Generic Entity Views, Linking & `Settings → Plugins`
+- [ ] **Generic Entity UI Shells:** Reuse Cadence chrome for `EntityListView` (virtualized `34px`/`38px`, `J/K`, `Search`, `Display ⇧V`), `EntityDetailPane` (`RichTextBody` notes + live bidirectional **Backlinks**), and a single quiet sidebar section for enabled `showInSidebar` primitives.
+- [ ] **Linking from Core Work Items:** Add one compact **`Linked`** section inside `IssueDetailPane` and `ProjectDetailsSidebar` backed by split-pane `SearchablePicker` (gracefully hiding disabled/orphan edges).
+- [ ] **`Settings → Plugins` Lifecycle & Cache Wipe:** Import/paste `.cadence-plugin.json` with explicit **install/upgrade diff preview**, soft **Disable** (reversible, preserves data), footprint counter, **Export archive**, **Keep dormant**, and **Purge completely** (including bidirectional links). Wire `SignOutOptions.clearLocalCache` for PII-bearing devices.
+
+#### Sprint P3 (`v1.4c`) — Cross-Domain Scoping, Upgrades & Security Tests
+- [ ] **Domain Integration & `link:` Filters:** Support `scope: 'workspace' | 'domain'`, handle domain-scoped entity records during Domain delete/move (`Sprint C2`), and add namespaced `link:<pluginId>:<relationKey>` filter tokens.
+- [ ] **Upgrade Safety & Tests:** Preserve removed/type-changed fields under `_unmapped`, add optional pinned SHA-256 verification spec for future remote registries, and write regression tests covering validation, XSS/URL blocking, prototype pollution rejection, soft disable, purge cascades, `Z` undo, and `<16ms` link joins.
+
+### Sprint D (`v1.5`, Postponed) — Initiatives & Sidebar Customization
+**Goal:** Optional portfolio grouping and customization, deferred until `Domains` (`Sprint C2`) and `Plugins` (`Sprint P`) land.
 
 - [ ] **Lightweight `Initiative` Model & Persistence:**
-  - Add `Initiative` (`id`, `name`, `summary`, `description`, `status`, `color`, `targetDate`, `owner`, `projectIds` / `project.initiativeId`) with `IndexedDB` schema bump, JSON Export/Import, and folder/vault sync.
+  - Add `Initiative` (`id`, `name`, `summary`, `description`, `status`, `color`, `targetDate`, `owner`, `projectIds` / `project.initiativeId`) with JSON Export/Import and folder/vault sync.
 - [ ] **Initiatives UI & Rollups:**
   - Reuse `ProjectOverviewPane`, `DetailsDrawer`, and split-pane `SearchablePicker` to link projects, display portfolio progress/health rollups across linked projects (no nested sub-initiatives or extra roadmaps), and add `Initiatives` filtering + `⌘K` actions.
-- [ ] **Optional `Entity` / `Customer` Object *(only if Project Label Groups are outgrown)*:**
-  - Add a many-to-many Client/Customer/Account entity only if tracking multiple projects/issues across domains under one account with its own notes/rollups becomes necessary.
+- [x] **Optional `Entity` / `Customer` Object *(superseded by Sprint P)*:**
+  - Modeled generically via declarative `.cadence-plugin.json` manifests (`Organization`, `Customer`, `Person`) in **Sprint P** rather than hardcoded core tables.
 - [ ] **Customize Sidebar *(in `Settings`)*:**
-  - Let users show/hide optional sidebar sections (`Favorites`, `Views`, `Backlog`, `All Issues`, `Initiatives`) and reorder Favorites.
+  - Let users show/hide optional sidebar sections (`Favorites`, `Views`, `Backlog`, `All Issues`, `Initiatives`, enabled Plugins) and reorder Favorites.
 
-### Sprint E (`v2.0`, Far Horizon) — Solo Login Page & Proper MCP Plug
-**Goal:** Add a clean single-owner login gate and a real remote/local MCP server endpoint so external AI clients can read/write workspace domains, projects, and issues safely (per `/docs/architecture-notes-v1.2.md`).
+### Sprint E (`v2.0`, Far Horizon) — `/mcp` Server Plug, BYOK AI & Multi-User Hardening
+**Goal:** Ship a real remote/local MCP server endpoint and multi-user-ready backend gates respecting `Domains`, declarative `Plugins`, and owner/member RBAC (per `/docs/architecture-notes-v1.2.md` and `/docs/multi-user-sync-architecture.md`).
 
-- [ ] **Solo Login Page & Auth Gate:**
-  - Minimal branded login screen (`Six`) with single-owner authentication (e.g., Firebase Auth / Cloud SQL session or passkey/token lock), session persistence across devices, and optional seamless import of existing local IndexedDB workspace on first sign-in.
-  - Lock down all backend routes and sync endpoints behind authenticated owner checks (strict owner-only access rules).
+- [x] **Solo Login Page & Auth Gate *(shipped early, local IndexedDB kept)*:**
+  - Split-layout Google sign-in screen gated to verified owner (`gsutawirya@gmail.com`) via Firebase Auth + deployed multi-user-ready Firestore identity/workspace rules (`users/{uid}/private/info`, `workspaces/{workspaceId}`, `members/{uid}`, `admins/{uid}`), subtle disabled invite hint, and Sidebar account row + sign-out.
 - [ ] **Proper MCP Server Plug (`/mcp`):**
-  - Upgrade from zero-server browser storage to a backed full-stack API (`Express` + hosted DB / synced store) exposing a spec-compliant **Model Context Protocol (MCP)** endpoint (`/mcp`, streamable HTTP / SSE) protected by revocable scoped API tokens generated in `Settings`.
-  - Expose core read/write tools & resources respecting `Domains`, decoupled `identifier` (`OPS-12`, `HIR-4`), category-backed statuses, and domain-scoped labels (`list_domains`, `list_issues`, `create_issue`, `update_issue`, `move_issue_domain`, `list_projects`, `update_project`, `add_note`).
+  - Upgrade from zero-server browser storage to a backed full-stack API (`Express` + hosted DB / synced store) exposing a spec-compliant **Model Context Protocol (MCP)** endpoint (`/mcp`, streamable HTTP / SSE) protected by **least-privilege scoped, revocable API tokens** generated in `Settings`.
+  - Expose core tools (`list_domains`, `list_issues`, `create_issue`, `update_issue`, `move_issue_domain`, `list_projects`, `update_project`, `add_note`) **plus** generic Sprint P entity tools (`list_entity_types`, `query_entities`, `upsert_entity`, `link_entities`).
+- [ ] **Multi-User Plugin & Sync Hardening:**
+  - Admin-only plugin install/upgrade/remove checks, authoritative server manifest validation of `entityRecords.properties`, per-field LWW delta sync (`plugin.install`, `entity.patch`, `link.upsert/delete`), strict `entityRecords` ≠ RBAC boundary, and optional GDPR snapshot scrubbing / crypto-shredding.
 - [ ] **Optional BYOK AI-Native Chat *(reusing the `/mcp` tool layer)*:**
-  - Plug-in user-supplied model/endpoint key (zero LLM margin risk, privacy-preserving) with automatic context from the open issue, project, or selection.
+  - Plug-in user-supplied model/endpoint key (zero LLM margin risk, privacy-preserving) with automatic context from the open issue, project, entity, or selection.
   - Batch action preview/approval with single-entry **`Z` undo** so bulk triage or meeting-dump → milestones/issues flows stay safe and reversible.
   - Open-format companion: keep plain Markdown+YAML directory export + optional `.six-vault.json` E2EE archive as the free zero-lock-in foundation.
 - [ ] **Agent Skills & Conventions Pack *(for MCP & native AI)*:**
-  - Ship machine-readable guidance so any connected model immediately follows workspace rules (`Domains`, decoupled `identifier`, 6 canonical categories, domain-scoped labels, batch-safe edits, and note/template conventions) via:
+  - Ship machine-readable guidance so any connected model immediately follows workspace rules (`Domains`, decoupled `identifier`, 6 canonical categories, domain-scoped labels, declarative plugins, batch-safe edits, and note/template conventions) via:
     - **Hosted / exported `llms.txt` + `SKILL.md`** at the root of the app/site and inside every exported workspace folder.
     - **MCP Resources & Prompts** served directly by `/mcp` (plus optional **npm/CLI package**, e.g. `npx @six/mcp` / skills installer, for local agents).
 

@@ -32,6 +32,7 @@ import {
   ProjectStatusIcon,
 } from './Icons';
 import { DatePickerField } from './ui/DatePicker';
+import { ProjectBadge } from './ui/ProjectIconPicker';
 import { toDateInputValue } from './ui/SharedPrimitives';
 
 interface ProjectDetailsSidebarProps {
@@ -183,6 +184,32 @@ export const ProjectDetailsSidebar = observer(function ProjectDetailsSidebar({
 
           {propsOpen && (
             <div className="space-y-2">
+              {workspaceStore.domains.length > 1 && (() => {
+                const domain = workspaceStore.getDomain(project.domainId);
+                return (
+                  <div className="grid grid-cols-[84px_1fr] items-center gap-2 min-h-7">
+                    <span className="text-[12px] text-muted">Domain</span>
+                    <button
+                      type="button"
+                      onClick={() => workspaceStore.openPicker('projectDomain', project.id)}
+                      className="h-7 px-2 -mx-2 rounded-[5px] hover:bg-white/[0.06] inline-flex items-center justify-between gap-2 text-[12px] text-zinc-200 cursor-pointer min-w-0"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <ProjectBadge
+                          color={domain.color}
+                          icon={domain.icon}
+                          fallbackKey={domain.id}
+                          size="xs"
+                        />
+                        <span className="truncate">{domain.name}</span>
+                        <span className="text-[10px] font-mono text-muted shrink-0">
+                          {domain.key}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-[84px_1fr] items-center gap-2 min-h-7">
                 <span className="text-[12px] text-muted">Status</span>
                 <button

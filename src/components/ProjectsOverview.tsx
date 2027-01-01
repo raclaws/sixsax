@@ -60,6 +60,7 @@ function formatCompactAge(ts: number): string {
 const POINTER_DEADZONE_PX = 4;
 
 const PROJECT_FIELD_LABELS: Record<ProjectFilterRule['field'], string> = {
+  domain: 'Domain',
   status: 'Status',
   priority: 'Priority',
   health: 'Health',
@@ -87,6 +88,8 @@ function formatProjectRuleValue(rule: ProjectFilterRule): string {
       return workspaceStore.getProjectStatusDef(rule.value).name;
     case 'priority':
       return PRIORITY_META[rule.value as IssuePriority]?.label ?? rule.value;
+    case 'domain':
+      return workspaceStore.domainsById.get(rule.value)?.name ?? rule.value;
     case 'health':
       if (rule.value === 'none') return 'No update';
       return PROJECT_HEALTH_META[rule.value as ProjectHealth]?.label ?? rule.value;

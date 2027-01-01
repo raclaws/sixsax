@@ -21,6 +21,7 @@ import {
   Gauge,
   GitBranch,
   GitMerge,
+  Layers,
   Link2,
   List,
   Maximize2,
@@ -408,6 +409,23 @@ export const ContextMenu = observer(function ContextMenu() {
             projectTargetId: null,
           },
         },
+        ...(workspaceStore.domains.length > 1
+          ? [
+              {
+                kind: 'submenu' as const,
+                id: 'prop-domain',
+                label: 'Move to domain',
+                icon: Layers,
+                submenu: {
+                  type: 'picker' as const,
+                  pickerMode: 'domain' as PickerMode & string,
+                  targetLabel,
+                  targetIds: targets,
+                  projectTargetId: null,
+                },
+              },
+            ]
+          : []),
         {
           kind: 'submenu',
           id: 'prop-milestone',
@@ -706,6 +724,23 @@ export const ContextMenu = observer(function ContextMenu() {
             projectTargetId: project.id,
           },
         },
+        ...(workspaceStore.domains.length > 1
+          ? [
+              {
+                kind: 'submenu' as const,
+                id: 'proj-domain',
+                label: 'Move to domain',
+                icon: Layers,
+                submenu: {
+                  type: 'picker' as const,
+                  pickerMode: 'projectDomain' as PickerMode & string,
+                  targetLabel: project.name,
+                  targetIds: [],
+                  projectTargetId: project.id,
+                },
+              },
+            ]
+          : []),
         { kind: 'separator', id: 'sep-proj-actions' },
         {
           kind: 'submenu',

@@ -286,7 +286,7 @@ export const IssueDetailPane = observer(function IssueDetailPane({
 
           <span className="text-muted">/</span>
           <span className="font-mono text-[12px] text-zinc-300 tabular-nums shrink-0">
-            {issue.id}
+            {issue.identifier}
           </span>
 
           <div className="flex items-center gap-0.5 ml-1">
@@ -1219,6 +1219,37 @@ export const IssueDetailPane = observer(function IssueDetailPane({
                 </button>
               </div>
             </div>
+
+            {/* Domain Section (visible when > 1 domain) */}
+            {workspaceStore.domains.length > 1 && (
+              <div className="pt-4 border-t border-white/[0.06] space-y-2.5">
+                <div className="text-[11px] font-medium text-muted">Domain</div>
+                <button
+                  type="button"
+                  title="Move issue to another domain"
+                  onClick={(e) =>
+                    workspaceStore.openPicker(
+                      'domain',
+                      null,
+                      e.currentTarget.getBoundingClientRect()
+                    )
+                  }
+                  className="min-w-0 h-7 px-2.5 rounded-full border border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.08] inline-flex items-center gap-2 text-[12px] text-zinc-200 cursor-pointer max-w-[196px]"
+                >
+                  <ProjectBadge
+                    color={issue.domain.color}
+                    icon={issue.domain.icon}
+                    fallbackKey={issue.domain.id}
+                    variant="bare"
+                    size="xs"
+                  />
+                  <span className="truncate text-zinc-100">{issue.domain.name}</span>
+                  <span className="text-[10px] font-mono text-muted shrink-0">
+                    {issue.domain.key}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* Project Section (change picker pill + circular > jump to project with hover preview) */}
             <div className="pt-4 border-t border-white/[0.06] space-y-2.5">

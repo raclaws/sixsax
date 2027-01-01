@@ -11,7 +11,11 @@ import {
   Pencil,
   Plus,
 } from 'lucide-react';
-import { PRIORITY_META } from '../data/seed';
+import {
+  PRIORITY_META,
+  STATUS_CATEGORY_META,
+  STATUS_DISPLAY_CATEGORY_ORDER,
+} from '../data/seed';
 import {
   buildHierarchicalBucket,
   formatDueDateLabel,
@@ -38,6 +42,8 @@ type FlatRow =
       statusColor?: string;
       priority?: IssuePriority;
       projectId?: string;
+      domainId?: string;
+      domainIcon?: string | null;
       labelId?: string;
       projectColor?: string;
       collapsed: boolean;
@@ -368,7 +374,7 @@ const IssueRow = observer(function IssueRow({
       {/* Tabular Issue ID */}
       {visibleProps.has('id') && (
         <span className="w-[72px] shrink-0 text-[12px] font-mono text-muted tabular-nums">
-          {issue.id}
+          {issue.identifier}
         </span>
       )}
 
@@ -821,33 +827,100 @@ export const VirtualizedIssueList = observer(function VirtualizedIssueList() {
     if (groupBy === 'none') {
       pushBucket(topLevelIssues);
     } else if (groupBy === 'status') {
-      const buckets = new Map<IssueStatus, IssueModel[]>();
-      const orderedDefs = [...workspaceStore.orderedWorkflowStates];
-      const knownIds = new Set(orderedDefs.map((d) => d.id));
-      for (const d of orderedDefs) buckets.set(d.id, []);
-      for (const issue of topLevelIssues) {
-        if (!knownIds.has(issue.status)) {
-          knownIds.add(issue.status);
-          orderedDefs.push(workspaceStore.getStatusDef(issue.status));
-          buckets.set(issue.status, []);
+      if (workspaceStore.isCrossDomainView) {
+        const order = STATUS_DISPLAY_CATEGORY_ORDER;
+        const buckets = new Map<StatusCategory, IssueModel[]>();
+        for (const cat of order) buckets.set(cat, []);
+        for (const issue of topLevelIssues) {
+          const cat = workspaceStore.getStatusCategory(issue.status);
+          buckets.get(cat)?.push(issue);
         }
-        buckets.get(issue.status)!.push(issue);
+        for (const cat of order) {
+          const list = buckets.get(cat) ?? [];
+          const hierarchicalCount =
+            subIssueMode === 'hidden' ? list.filter((i) => !i.parentId).length : list.length;
+          if (!showEmptyGroups && hierarchicalCount === 0) continue;
+          const meta = STATUS_CATEGORY_META[cat];
+          const groupKey = `status-cat:${cat}`;
+          const collapsed = workspaceStore.collapsedGroups.has(groupKey);
+          rows.push({
+            type: 'header',
+            key: groupKey,
+            label: meta.label,
+            count: hierarchicalCount,
+            status: workspaceStore.categoryDefaultStatusIdForDomain(
+              workspaceStore.defaultDomainId,
+              cat
+            ),
+            statusCategory: cat,
+            statusColor: meta.defaultColor,
+            collapsed,
+          });
+          if (!collapsed) {
+            pushBucket(list);
+          }
+        }
+      } else {
+        const buckets = new Map<IssueStatus, IssueModel[]>();
+        const orderedDefs = [
+          ...workspaceStore.orderedWorkflowStatesForDomain(workspaceStore.effectiveDomainId),
+        ];
+        const knownIds = new Set(orderedDefs.map((d) => d.id));
+        for (const d of orderedDefs) buckets.set(d.id, []);
+        for (const issue of topLevelIssues) {
+          if (!knownIds.has(issue.status)) {
+            knownIds.add(issue.status);
+            orderedDefs.push(workspaceStore.getStatusDef(issue.status));
+            buckets.set(issue.status, []);
+          }
+          buckets.get(issue.status)!.push(issue);
+        }
+        for (const def of orderedDefs) {
+          const list = buckets.get(def.id) ?? [];
+          const hierarchicalCount =
+            subIssueMode === 'hidden' ? list.filter((i) => !i.parentId).length : list.length;
+          if (!showEmptyGroups && hierarchicalCount === 0) continue;
+          const groupKey = `status:${def.id}`;
+          const collapsed = workspaceStore.collapsedGroups.has(groupKey);
+          rows.push({
+            type: 'header',
+            key: groupKey,
+            label: def.name,
+            count: hierarchicalCount,
+            status: def.id,
+            statusCategory: def.category,
+            statusColor: def.color,
+            collapsed,
+          });
+          if (!collapsed) {
+            pushBucket(list);
+          }
+        }
       }
-      for (const def of orderedDefs) {
-        const list = buckets.get(def.id) ?? [];
+    } else if (groupBy === 'domain') {
+      const domains = workspaceStore.orderedDomains;
+      const buckets = new Map<string, IssueModel[]>();
+      for (const d of domains) buckets.set(d.id, []);
+      for (const issue of topLevelIssues) {
+        const k = issue.domainId || workspaceStore.defaultDomainId;
+        if (!buckets.has(k)) buckets.set(k, []);
+        buckets.get(k)!.push(issue);
+      }
+      for (const d of domains) {
+        const list = buckets.get(d.id) ?? [];
         const hierarchicalCount =
           subIssueMode === 'hidden' ? list.filter((i) => !i.parentId).length : list.length;
         if (!showEmptyGroups && hierarchicalCount === 0) continue;
-        const groupKey = `status:${def.id}`;
+        const groupKey = `domain:${d.id}`;
         const collapsed = workspaceStore.collapsedGroups.has(groupKey);
         rows.push({
           type: 'header',
           key: groupKey,
-          label: def.name,
+          label: `${d.name} (${d.key})`,
           count: hierarchicalCount,
-          status: def.id,
-          statusCategory: def.category,
-          statusColor: def.color,
+          domainId: d.id,
+          domainIcon: d.icon,
+          projectColor: d.color,
           collapsed,
         });
         if (!collapsed) {
@@ -1184,12 +1257,21 @@ export const VirtualizedIssueList = observer(function VirtualizedIssueList() {
                       />
                     )}
                     {row.priority && <PriorityIcon priority={row.priority} className="w-3.5 h-3.5" />}
-                    {row.projectColor && (
-                      <span
-                        className="w-2 h-2 rounded-[2px] shrink-0"
-                        style={{ backgroundColor: row.projectColor }}
-                        aria-hidden="true"
+                    {row.domainId && row.projectColor ? (
+                      <ProjectBadge
+                        color={row.projectColor}
+                        icon={row.domainIcon}
+                        fallbackKey={row.domainId}
+                        size="xs"
                       />
+                    ) : (
+                      row.projectColor && (
+                        <span
+                          className="w-2 h-2 rounded-[2px] shrink-0"
+                          style={{ backgroundColor: row.projectColor }}
+                          aria-hidden="true"
+                        />
+                      )
                     )}
                     <span className="truncate">{row.label}</span>
                     <span className="text-muted font-mono tabular-nums text-[11px]">
@@ -1207,6 +1289,7 @@ export const VirtualizedIssueList = observer(function VirtualizedIssueList() {
                         status: row.status,
                         priority: row.priority,
                         projectId: row.projectId,
+                        domainId: row.domainId,
                         labelId: row.labelId,
                       });
                     }}

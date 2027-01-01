@@ -3,6 +3,8 @@ import {
   ALL_DEFAULT_LABELS,
   createDefaultProjectDisplay,
   createDefaultViewDisplay,
+  DEFAULT_DOMAIN_ID,
+  DEFAULT_DOMAINS,
   DEFAULT_ISSUE_TEMPLATES,
   DEFAULT_LABEL_GROUPS,
   DEFAULT_PROJECT_STATUSES,
@@ -30,6 +32,7 @@ import {
   ContextMenuState,
   CreateProjectDefaults,
   CustomView,
+  DomainDef,
   FavoriteItem,
   FilterField,
   FilterRule,
@@ -87,6 +90,7 @@ import {
   normalizeViewDisplay,
   normalizeWorkflowState,
   persistCustomViews,
+  persistDomains,
   persistFavorites,
   persistIssuesBatch,
   persistIssueTemplates,
@@ -104,9 +108,18 @@ import {
   validateWorkspaceSnapshot,
 } from './db';
 import {
+  createWorkflowStatesForDomain,
+  isLabelVisibleInDomain,
   isProjectTerminalCategory,
+  isValidDomainKey,
+  normalizeDomain,
+  normalizeDomainKey,
   normalizeProjectStatus,
+  pickStateForCategory,
+  renameIdentifierPrefix,
+  resolveDomainList,
   resolveProjectStatusList,
+  sanitizeLabelIdsForDomain,
   sortProjectStatusesByCategory,
   toSlugId,
 } from './storeHelpers';
@@ -211,6 +224,9 @@ function matchesSingleRule(issue: IssueModel, rule: FilterRule): boolean {
         rule.value === 'none'
           ? issue.labels.length === 0
           : issue.labels.includes(rule.value);
+      break;
+    case 'domain':
+      rawMatch = issue.domainId === rule.value;
       break;
     case 'dueDate': {
       const now = new Date();
@@ -339,6 +355,9 @@ export function buildHierarchicalBucket(
 
 export class IssueModel {
   id: string;
+  identifier: string;
+  previousIdentifiers: string[];
+  domainId: string;
   number: number;
   title: string;
   description: string;
@@ -363,6 +382,11 @@ export class IssueModel {
   constructor(data: IssueData, store: WorkspaceStore) {
     const normalized = normalizeIssueData(data);
     this.id = normalized.id;
+    this.identifier = normalized.identifier ?? normalized.id;
+    this.previousIdentifiers = normalized.previousIdentifiers
+      ? [...normalized.previousIdentifiers]
+      : [];
+    this.domainId = normalized.domainId ?? store.defaultDomainId;
     this.number = normalized.number;
     this.title = normalized.title;
     this.description = normalized.description;
@@ -389,6 +413,10 @@ export class IssueModel {
       { store: false },
       { autoBind: true }
     );
+  }
+
+  get domain(): DomainDef {
+    return this.store.getDomain(this.domainId);
   }
 
   get project(): Project | null {
@@ -452,6 +480,11 @@ export class IssueModel {
 
   applyData(raw: IssueData) {
     const data = normalizeIssueData(raw);
+    this.identifier = data.identifier ?? data.id;
+    this.previousIdentifiers = data.previousIdentifiers
+      ? [...data.previousIdentifiers]
+      : [];
+    this.domainId = data.domainId ?? this.store.defaultDomainId;
     this.title = data.title;
     this.description = data.description;
     this.status = data.status;
@@ -474,6 +507,11 @@ export class IssueModel {
   toJSON(): IssueData {
     return {
       id: this.id,
+      identifier: this.identifier,
+      ...(this.previousIdentifiers.length > 0
+        ? { previousIdentifiers: toJS(this.previousIdentifiers) }
+        : {}),
+      domainId: this.domainId,
       number: this.number,
       title: this.title,
       description: this.description,
@@ -499,6 +537,7 @@ export class IssueModel {
 
 export class WorkspaceStore {
   issuesById = observable.map<string, IssueModel>();
+  domains: DomainDef[] = DEFAULT_DOMAINS.map((d) => ({ ...d }));
   projects: Project[] = [...DEFAULT_PROJECTS];
   workflowStates: WorkflowStateDef[] = DEFAULT_WORKFLOW_STATES.map((s) => ({ ...s }));
   projectStatuses: ProjectStatusDef[] = DEFAULT_PROJECT_STATUSES.map((s) => ({ ...s }));
@@ -511,9 +550,11 @@ export class WorkspaceStore {
   maxNumber = 0;
 
   activeView: ViewId = 'triage';
+  activeDomainId: string | null = null;
   activeProjectId: string | null = null;
   activeCustomViewId: string | null = null;
   activeProjectCursorId: string | null = null;
+  pendingMoveProjectDomain: { projectId: string; targetDomainId: string } | null = null;
   projectTab: 'overview' | 'issues' = 'overview';
   projectDetailsOpen = true;
   projectIssuesDetailsOpen = false;
@@ -589,7 +630,7 @@ export class WorkspaceStore {
   templateManagerTab: 'issue' | 'project' = 'issue';
   templatePickerMode: 'issue' | 'project' | null = null;
   isSettingsOpen = false;
-  settingsTab: 'statuses' | 'labels' | 'templates' | 'sync' = 'statuses';
+  settingsTab: 'domains' | 'statuses' | 'labels' | 'templates' | 'sync' = 'statuses';
   issueTemplates: IssueTemplate[] = [];
   projectTemplates: ProjectTemplate[] = [];
   quickCreateTemplateId: string | null = null;
@@ -661,6 +702,7 @@ export class WorkspaceStore {
     void loadOrSeedWorkspace().then(
       ({
         issues,
+        domains,
         projects,
         workflowStates,
         projectStatuses,
@@ -682,7 +724,8 @@ export class WorkspaceStore {
             workflowStates,
             undefined,
             undefined,
-            projectStatuses
+            projectStatuses,
+            domains
           );
         });
       }
@@ -765,6 +808,11 @@ export class WorkspaceStore {
           }
         }
         this.reconcileSelectionAndCursor();
+      } else if (msg.type === 'SYNC_DOMAINS') {
+        this.domains = resolveDomainList(msg.domains, DEFAULT_DOMAINS);
+        if (this.activeDomainId && !this.domainsById.has(this.activeDomainId)) {
+          this.activeDomainId = null;
+        }
       } else if (msg.type === 'SYNC_PROJECTS') {
         this.projects = msg.projects.map(normalizeProject);
         this.reconcileProjectCursor();
@@ -807,7 +855,8 @@ export class WorkspaceStore {
           msg.workflowStates ?? DEFAULT_WORKFLOW_STATES,
           msg.issueTemplates,
           msg.projectTemplates,
-          msg.projectStatuses
+          msg.projectStatuses,
+          msg.domains
         );
         this.showToast('Workspace updated from another tab', false);
       }
@@ -825,7 +874,8 @@ export class WorkspaceStore {
     workflowStates: WorkflowStateDef[] = DEFAULT_WORKFLOW_STATES,
     issueTemplates?: IssueTemplate[],
     projectTemplates?: ProjectTemplate[],
-    projectStatuses?: ProjectStatusDef[]
+    projectStatuses?: ProjectStatusDef[],
+    domains?: DomainDef[]
   ) {
     if (Array.isArray(issueTemplates)) {
       this.issueTemplates = issueTemplates.map(normalizeIssueTemplate);
@@ -836,6 +886,10 @@ export class WorkspaceStore {
     if (Array.isArray(projectStatuses)) {
       this.projectStatuses = resolveProjectStatusList(projectStatuses);
     }
+    this.domains = resolveDomainList(domains, DEFAULT_DOMAINS);
+    if (this.activeDomainId && !this.domains.some((d) => d.id === this.activeDomainId)) {
+      this.activeDomainId = null;
+    }
     this.issuesById.clear();
     this.projects = Array.isArray(projects)
       ? projects.map(normalizeProject)
@@ -843,7 +897,7 @@ export class WorkspaceStore {
     this.workflowStates =
       Array.isArray(workflowStates) && workflowStates.length > 0
         ? workflowStates.map((s, idx) => normalizeWorkflowState(s, idx))
-        : DEFAULT_WORKFLOW_STATES.map((s) => ({ ...s }));
+        : DEFAULT_WORKFLOW_STATES.map((s, idx) => normalizeWorkflowState(s, idx));
     this.labels = Array.isArray(labels)
       ? labels.map(normalizeLabel)
       : [...ALL_DEFAULT_LABELS];
@@ -873,6 +927,7 @@ export class WorkspaceStore {
       if (data.number > maxNum) maxNum = data.number;
     }
     this.maxNumber = maxNum;
+    this.lastPersistedDomains = toJS(this.domains);
     this.lastPersistedProjects = toJS(this.projects);
     this.lastPersistedWorkflowStates = toJS(this.workflowStates);
     this.lastPersistedProjectStatuses = toJS(this.projectStatuses);
@@ -887,25 +942,41 @@ export class WorkspaceStore {
     this.openIssueFromHash();
   }
 
+  resolveIssueByKey(rawKey: string): IssueModel | null {
+    const upper = rawKey.trim().toUpperCase();
+    if (!upper) return null;
+    const direct = this.issuesById.get(rawKey) ?? this.issuesById.get(upper);
+    if (direct) return direct;
+    for (const issue of this.issuesById.values()) {
+      if (
+        issue.id.toUpperCase() === upper ||
+        issue.identifier.toUpperCase() === upper ||
+        issue.previousIdentifiers.some((alias) => alias.toUpperCase() === upper)
+      ) {
+        return issue;
+      }
+    }
+    return null;
+  }
+
   openIssueFromHash(): boolean {
     if (typeof window === 'undefined') return false;
     const hash = window.location.hash;
     const match = hash.match(/#issue=([A-Za-z0-9_-]+)/);
     if (!match) return false;
-    const targetId = decodeURIComponent(match[1]).toUpperCase();
-    const found =
-      this.issuesById.get(targetId) ??
-      Array.from(this.issuesById.values()).find(
-        (i) => i.id.toUpperCase() === targetId
-      );
+    const targetId = decodeURIComponent(match[1]);
+    const found = this.resolveIssueByKey(targetId);
     if (!found) return false;
     this.activeView = 'all';
+    this.activeDomainId = null;
     this.activeProjectId = null;
     this.activeCustomViewId = null;
     this.openIssueId = found.id;
     this.activeIssueId = found.id;
     return true;
   }
+
+  private lastPersistedDomains: DomainDef[] = [];
 
   private lastPersistedProjects: Project[] = [];
   private lastPersistedWorkflowStates: WorkflowStateDef[] = [];
@@ -964,6 +1035,26 @@ export class WorkspaceStore {
       this.folderSyncTimer = null;
       void this.pushFolderSync(true);
     }, 1200);
+  }
+
+  private saveAndSyncDomains() {
+    const plain = toJS(this.domains);
+    const prev = this.lastPersistedDomains;
+    persistDomains(plain)
+      .then(() => {
+        this.lastPersistedDomains = plain;
+      })
+      .catch((err) => {
+        this.handlePersistError('domains', err, () => {
+          this.domains = resolveDomainList(prev, DEFAULT_DOMAINS);
+        });
+      });
+    this.syncChannel.post({
+      type: 'SYNC_DOMAINS',
+      domains: plain,
+      senderId: TAB_SENDER_ID,
+    });
+    this.scheduleFolderAutoSync();
   }
 
   private saveAndSyncProjects() {
@@ -1252,6 +1343,130 @@ export class WorkspaceStore {
     return map;
   }
 
+  get orderedDomains(): DomainDef[] {
+    return [...this.domains].sort((a, b) => a.position - b.position);
+  }
+
+  get domainsById(): Map<string, DomainDef> {
+    const map = new Map<string, DomainDef>();
+    for (const d of this.domains) map.set(d.id, d);
+    return map;
+  }
+
+  get defaultDomain(): DomainDef {
+    return (
+      this.domains.find((d) => d.isDefault) ??
+      this.orderedDomains[0] ??
+      DEFAULT_DOMAINS[0]
+    );
+  }
+
+  get defaultDomainId(): string {
+    return this.defaultDomain.id;
+  }
+
+  getDomain(domainId?: string | null): DomainDef {
+    if (domainId) {
+      const found = this.domainsById.get(domainId);
+      if (found) return found;
+    }
+    return this.defaultDomain;
+  }
+
+  get isCrossDomainView(): boolean {
+    if (this.domains.length <= 1) return false;
+    if (this.activeView === 'project') return false;
+    if (this.activeView === 'triage') return this.activeDomainId === null;
+    if (this.activeView === 'custom' && this.activeCustomViewId) {
+      const cv = this.customViews.find((v) => v.id === this.activeCustomViewId);
+      if (cv?.domainId) return false;
+    }
+    return this.activeDomainId === null;
+  }
+
+  get effectiveDomainId(): string | null {
+    if (this.activeView === 'project' && this.activeProjectId) {
+      return this.projectsById.get(this.activeProjectId)?.domainId ?? this.defaultDomainId;
+    }
+    if (this.activeView === 'custom' && this.activeCustomViewId) {
+      const cv = this.customViews.find((v) => v.id === this.activeCustomViewId);
+      if (cv?.domainId && this.domainsById.has(cv.domainId)) return cv.domainId;
+    }
+    return this.activeDomainId;
+  }
+
+  workflowStatesForDomain(domainId?: string | null): WorkflowStateDef[] {
+    if (!domainId) return this.workflowStates;
+    const scoped = this.workflowStates.filter(
+      (s) => (s.domainId ?? this.defaultDomainId) === domainId
+    );
+    return scoped.length > 0 ? scoped : this.workflowStates;
+  }
+
+  orderedWorkflowStatesForDomain(
+    domainId?: string | null,
+    categoryOrder: StatusCategory[] = STATUS_DISPLAY_CATEGORY_ORDER
+  ): WorkflowStateDef[] {
+    const rank = new Map<StatusCategory, number>(
+      categoryOrder.map((c, idx) => [c, idx])
+    );
+    return [...this.workflowStatesForDomain(domainId)].sort((a, b) => {
+      const catDiff = (rank.get(a.category) ?? 99) - (rank.get(b.category) ?? 99);
+      if (catDiff !== 0) return catDiff;
+      return a.position - b.position;
+    });
+  }
+
+  defaultIssueStatusIdForDomain(domainId?: string | null): string {
+    const states = this.workflowStatesForDomain(domainId);
+    return (
+      states.find((s) => s.isDefault)?.id ??
+      states.find((s) => s.category === 'unstarted')?.id ??
+      states.find((s) => s.category === 'backlog')?.id ??
+      states[0]?.id ??
+      this.defaultIssueStatusId
+    );
+  }
+
+  categoryDefaultStatusIdForDomain(
+    domainId: string | null | undefined,
+    category: StatusCategory
+  ): string {
+    const states = this.workflowStatesForDomain(domainId);
+    const chosen = pickStateForCategory(states, category);
+    return chosen?.id ?? this.getCategoryDefaultStatusId(category);
+  }
+
+  labelsForDomain(scope: LabelScope, domainId?: string | null): LabelDef[] {
+    return this.labels.filter(
+      (l) => l.scope === scope && isLabelVisibleInDomain(l, domainId)
+    );
+  }
+
+  labelGroupsForDomain(scope: LabelScope, domainId?: string | null): LabelGroupDef[] {
+    return this.labelGroups.filter(
+      (g) => g.scope === scope && isLabelVisibleInDomain(g, domainId)
+    );
+  }
+
+  domainCounts(domainId: string): { issues: number; projects: number } {
+    let issues = 0;
+    for (const i of this.issuesById.values()) {
+      if (i.domainId === domainId) issues++;
+    }
+    let projects = 0;
+    for (const p of this.projects) {
+      if ((p.domainId ?? this.defaultDomainId) === domainId) projects++;
+    }
+    return { issues, projects };
+  }
+
+  setActiveDomain(domainId: string | null) {
+    this.activeDomainId = domainId && this.domainsById.has(domainId) ? domainId : null;
+    this.reconcileSelectionAndCursor();
+    this.reconcileProjectCursor();
+  }
+
   private sortStatesByCategoryOrder(categoryOrder: StatusCategory[]): WorkflowStateDef[] {
     const rank = new Map<StatusCategory, number>(
       categoryOrder.map((c, idx) => [c, idx])
@@ -1321,8 +1536,12 @@ export class WorkspaceStore {
     return STATUS_CATEGORY_ORDER.indexOf(cat);
   }
 
-  workflowStatesByCategory(category: StatusCategory): WorkflowStateDef[] {
-    return this.workflowStates
+  workflowStatesByCategory(
+    category: StatusCategory,
+    domainId?: string | null
+  ): WorkflowStateDef[] {
+    const source = domainId ? this.workflowStatesForDomain(domainId) : this.workflowStates;
+    return source
       .filter((s) => s.category === category)
       .sort((a, b) => a.position - b.position);
   }
@@ -1330,7 +1549,10 @@ export class WorkspaceStore {
   getStartedProgress(statusId: string): number | undefined {
     const def = this.workflowStatesById.get(statusId);
     if (!def || def.category !== 'started') return undefined;
-    const inCat = this.workflowStatesByCategory('started');
+    const inCat = this.workflowStatesByCategory(
+      'started',
+      def.domainId ?? this.defaultDomainId
+    );
     const idx = inCat.findIndex((s) => s.id === statusId);
     if (idx === -1 || inCat.length <= 1) return 0.5;
     return 0.16 + (0.68 * idx) / (inCat.length - 1);
@@ -1553,6 +1775,15 @@ export class WorkspaceStore {
 
   matchesCurrentView(issue: IssueModel): boolean {
     const cat = issue.statusCategory;
+    if (
+      this.activeDomainId &&
+      this.activeView !== 'triage' &&
+      this.activeView !== 'project' &&
+      this.activeView !== 'projects' &&
+      issue.domainId !== this.activeDomainId
+    ) {
+      return false;
+    }
     switch (this.activeView) {
       case 'triage':
         return cat === 'triage';
@@ -1574,7 +1805,11 @@ export class WorkspaceStore {
         return true;
       case 'projects':
         return false;
-      case 'custom':
+      case 'custom': {
+        const cv = this.customViews.find((v) => v.id === this.activeCustomViewId);
+        if (cv?.domainId && issue.domainId !== cv.domainId) return false;
+        return true;
+      }
       case 'all':
         return true;
     }
@@ -1610,6 +1845,8 @@ export class WorkspaceStore {
     if (!q) return true;
     return (
       issue.id.toLowerCase().includes(q) ||
+      issue.identifier.toLowerCase().includes(q) ||
+      issue.previousIdentifiers.some((alias) => alias.toLowerCase().includes(q)) ||
       issue.title.toLowerCase().includes(q) ||
       (issue.project?.name.toLowerCase().includes(q) ?? false) ||
       (issue.milestone?.title.toLowerCase().includes(q) ?? false)
@@ -1760,7 +1997,22 @@ export class WorkspaceStore {
     }
 
     if (this.groupBy === 'status') {
-      const order = this.orderedWorkflowStates.map((s) => s.id);
+      if (this.isCrossDomainView) {
+        const order = STATUS_DISPLAY_CATEGORY_ORDER;
+        const buckets = new Map<StatusCategory, IssueModel[]>();
+        for (const cat of order) buckets.set(cat, []);
+        for (const issue of topLevelIssues) {
+          const cat = this.getStatusCategory(issue.status);
+          buckets.get(cat)?.push(issue);
+        }
+        return order.flatMap((cat) =>
+          this.collapsedGroups.has(`status-cat:${cat}`)
+            ? []
+            : flattenBucket(buckets.get(cat) ?? [])
+        );
+      }
+      const scopedStates = this.orderedWorkflowStatesForDomain(this.effectiveDomainId);
+      const order = scopedStates.map((s) => s.id);
       const buckets = new Map<string, IssueModel[]>();
       for (const s of order) buckets.set(s, []);
       for (const issue of topLevelIssues) {
@@ -1774,6 +2026,25 @@ export class WorkspaceStore {
         this.collapsedGroups.has(`status:${s}`)
           ? []
           : flattenBucket(buckets.get(s) ?? [])
+      );
+    }
+
+    if (this.groupBy === 'domain') {
+      const order = this.orderedDomains.map((d) => d.id);
+      const buckets = new Map<string, IssueModel[]>();
+      for (const id of order) buckets.set(id, []);
+      for (const issue of topLevelIssues) {
+        const key = issue.domainId || this.defaultDomainId;
+        if (!buckets.has(key)) {
+          order.push(key);
+          buckets.set(key, []);
+        }
+        buckets.get(key)!.push(issue);
+      }
+      return order.flatMap((id) =>
+        this.collapsedGroups.has(`domain:${id}`)
+          ? []
+          : flattenBucket(buckets.get(id) ?? [])
       );
     }
 
@@ -1856,6 +2127,7 @@ export class WorkspaceStore {
     return (
       this.contextMenu !== null ||
       this.pickerMode !== null ||
+      this.pendingMoveProjectDomain !== null ||
       this.isCommandPaletteOpen ||
       this.isQuickCreateOpen ||
       this.isShortcutHelpOpen ||
@@ -2035,7 +2307,7 @@ export class WorkspaceStore {
   setView(
     view: ViewId,
     targetId: string | null = null,
-    options?: { projectTab?: 'overview' | 'issues' }
+    options?: { projectTab?: 'overview' | 'issues'; domainId?: string | null }
   ) {
     this.cancelInlineRename();
     this.contextMenu = null;
@@ -2043,6 +2315,17 @@ export class WorkspaceStore {
     this.activeView = view;
     this.activeProjectId = view === 'project' ? targetId : null;
     this.activeCustomViewId = view === 'custom' ? targetId : null;
+    if (options && 'domainId' in options) {
+      this.activeDomainId =
+        options.domainId && this.domainsById.has(options.domainId)
+          ? options.domainId
+          : null;
+    } else if (view === 'triage') {
+      this.activeDomainId = null;
+    } else if (view === 'project' && targetId) {
+      const proj = this.projectsById.get(targetId);
+      if (proj) this.activeDomainId = proj.domainId ?? this.defaultDomainId;
+    }
     if (view !== 'project' || prevProjectId !== targetId) {
       this.activeMilestoneFilterId = null;
     }
@@ -2339,6 +2622,9 @@ export class WorkspaceStore {
   private matchesProjectRule(project: Project, rule: ProjectFilterRule): boolean {
     let rawMatch = false;
     switch (rule.field) {
+      case 'domain':
+        rawMatch = (project.domainId ?? this.defaultDomainId) === rule.value;
+        break;
       case 'status':
         rawMatch = project.status === rule.value;
         break;
@@ -2411,6 +2697,13 @@ export class WorkspaceStore {
     }
 
     const matched = this.projects.filter((project) => {
+      if (
+        this.activeDomainId &&
+        this.activeView === 'projects' &&
+        (project.domainId ?? this.defaultDomainId) !== this.activeDomainId
+      ) {
+        return false;
+      }
       if (!display.showArchived && !hasExplicitArchivedFilter && project.archived) {
         return false;
       }
@@ -2550,6 +2843,16 @@ export class WorkspaceStore {
         projects: list.filter((p) => !p.labels.some((id) => groupLabelIds.has(id))),
         defaults: {},
       });
+    } else if (display.groupBy === 'domain') {
+      for (const d of this.orderedDomains) {
+        groups.push({
+          key: `domain:${d.id}`,
+          label: d.name,
+          color: d.color,
+          projects: list.filter((p) => (p.domainId ?? this.defaultDomainId) === d.id),
+          defaults: { domainId: d.id },
+        });
+      }
     }
 
     return display.showEmptyGroups
@@ -3411,12 +3714,12 @@ export class WorkspaceStore {
     this.templatePickerMode = mode;
   }
 
-  openSettings(tab: 'statuses' | 'labels' | 'templates' | 'sync' = 'statuses') {
+  openSettings(tab: 'domains' | 'statuses' | 'labels' | 'templates' | 'sync' = 'statuses') {
     this.settingsTab = tab;
     this.isSettingsOpen = true;
   }
 
-  setSettingsTab(tab: 'statuses' | 'labels' | 'templates' | 'sync') {
+  setSettingsTab(tab: 'domains' | 'statuses' | 'labels' | 'templates' | 'sync') {
     this.settingsTab = tab;
   }
 
@@ -3523,6 +3826,7 @@ export class WorkspaceStore {
     }));
     const tpl = this.upsertIssueTemplate({
       name: customName?.trim() || `${issue.title.slice(0, 40)} template`,
+      domainId: issue.domainId,
       description: issue.description,
       status: issue.status,
       priority: issue.priority,
@@ -3611,6 +3915,7 @@ export class WorkspaceStore {
     }));
     return this.upsertProjectTemplate({
       name: customName?.trim() || `${project.name} template`,
+      domainId: project.domainId,
       color: project.color,
       description: project.description,
       overview: project.overview ?? '',
@@ -4270,6 +4575,7 @@ export class WorkspaceStore {
     status: IssueStatus;
     priority: IssuePriority;
     projectId: string | null;
+    domainId?: string | null;
     milestoneId?: string | null;
     labels?: string[];
     parentId?: string | null;
@@ -4277,20 +4583,54 @@ export class WorkspaceStore {
     estimate?: number | null;
     focused?: boolean;
   }): IssueModel {
+    const project = input.projectId ? this.projectsById.get(input.projectId) : null;
+    const resolvedDomainId =
+      (input.domainId && this.domainsById.has(input.domainId)
+        ? input.domainId
+        : null) ??
+      project?.domainId ??
+      this.effectiveDomainId ??
+      this.defaultDomainId;
+    const targetDomain = this.getDomain(resolvedDomainId);
     const nextNum = this.maxNumber + 1;
+    const domainSeq =
+      resolvedDomainId === this.defaultDomainId && targetDomain.key === 'ENG'
+        ? Math.max(targetDomain.nextIssueNumber, nextNum)
+        : targetDomain.nextIssueNumber;
+    const identifier = `${targetDomain.key}-${domainSeq}`;
+    const id = this.issuesById.has(identifier) ? `iss_${nextNum}_${Date.now().toString(36)}` : identifier;
+
+    const domainStates = this.workflowStatesForDomain(resolvedDomainId);
+    const requestedState = this.workflowStatesById.get(input.status);
+    let resolvedStatus = input.status;
+    if (
+      !requestedState ||
+      (this.domains.length > 1 &&
+        (requestedState.domainId ?? this.defaultDomainId) !== resolvedDomainId)
+    ) {
+      const cat = requestedState?.category ?? inferFallbackCategory(input.status);
+      resolvedStatus =
+        pickStateForCategory(domainStates, cat)?.id ??
+        this.defaultIssueStatusIdForDomain(resolvedDomainId);
+    }
+
+    const sanitizedLabels = input.labels
+      ? sanitizeLabelIdsForDomain(input.labels, this.labelsById, resolvedDomainId)
+      : [];
+
     const now = Date.now();
     const data: IssueData = {
-      id: `ENG-${nextNum}`,
+      id,
+      identifier,
+      domainId: resolvedDomainId,
       number: nextNum,
       title: input.title.trim(),
       description: input.description.trim(),
-      status: this.workflowStatesById.has(input.status)
-        ? input.status
-        : this.defaultIssueStatusId,
+      status: resolvedStatus,
       priority: input.priority,
       projectId: input.projectId,
       milestoneId: input.milestoneId ?? null,
-      labels: input.labels ? [...input.labels] : [],
+      labels: sanitizedLabels,
       parentId: input.parentId ?? null,
       dueDate: input.dueDate ?? null,
       estimate: input.estimate ?? null,
@@ -4304,6 +4644,14 @@ export class WorkspaceStore {
       updatedAt: now,
     };
 
+    const previousDomains = toJS(this.domains);
+    this.domains = this.domains.map((d) =>
+      d.id === resolvedDomainId
+        ? { ...d, nextIssueNumber: domainSeq + 1, updatedAt: now }
+        : d
+    );
+    this.saveAndSyncDomains();
+
     const model = new IssueModel(data, this);
     this.issuesById.set(model.id, model);
     this.maxNumber = nextNum;
@@ -4313,15 +4661,499 @@ export class WorkspaceStore {
     this.dirtyQueue.set(model.id, data);
     this.undoStack = [
       ...this.undoStack.slice(-24),
-      { label: `Created ${model.id}`, previousIssues: [], createdIds: [model.id] },
+      {
+        label: `Created ${model.identifier}`,
+        previousIssues: [],
+        createdIds: [model.id],
+        previousDomains,
+      },
     ];
     if (!this.openIssueId) {
       this.activeIssueId = model.id;
     }
     this.reconcileSelectionAndCursor();
     this.scheduleFlush();
-    this.showToast(`Created ${model.id}`, true);
+    this.showToast(`Created ${model.identifier}`, true);
     return model;
+  }
+
+  // Domain Mutations: Domains (C2)
+  createDomain(input: {
+    name: string;
+    key: string;
+    color?: string;
+    icon?: string | null;
+    description?: string;
+  }): DomainDef | null {
+    const trimmed = input.name.trim();
+    const key = normalizeDomainKey(input.key || trimmed);
+    if (!trimmed) return null;
+    if (!isValidDomainKey(key)) {
+      this.showToast('Domain key must be 2–5 letters or numbers', false);
+      return null;
+    }
+    if (this.domains.some((d) => d.key === key)) {
+      this.showToast(`Domain key "${key}" is already in use`, false);
+      return null;
+    }
+    const now = Date.now();
+    const id = toSlugId('dom', key);
+    const maxPos = this.domains.reduce((m, d) => Math.max(m, d.position), -1);
+    const created: DomainDef = {
+      id,
+      name: trimmed,
+      key,
+      color: input.color ?? '#5E6AD2',
+      icon: input.icon?.trim() ? input.icon.trim() : 'layers',
+      position: maxPos + 1,
+      description: input.description?.trim() || undefined,
+      nextIssueNumber: 1,
+      updatedAt: now,
+    };
+
+    const previousDomains = toJS(this.domains);
+    const previousWorkflowStates = toJS(this.workflowStates);
+    const seededStates = createWorkflowStatesForDomain(id, DEFAULT_WORKFLOW_STATES);
+
+    this.domains = [...this.domains, created];
+    this.workflowStates = [...this.workflowStates, ...seededStates];
+    this.undoStack = [
+      ...this.undoStack.slice(-24),
+      {
+        label: `Created domain ${trimmed}`,
+        previousIssues: [],
+        previousDomains,
+        previousWorkflowStates,
+      },
+    ];
+    this.saveAndSyncDomains();
+    this.saveAndSyncWorkflowStates();
+    this.showToast(`Created domain ${trimmed} (${key})`, true);
+    return created;
+  }
+
+  updateDomain(
+    domainId: string,
+    patch: Partial<Pick<DomainDef, 'name' | 'key' | 'color' | 'icon' | 'description'>>
+  ): boolean {
+    const idx = this.domains.findIndex((d) => d.id === domainId);
+    if (idx === -1) return false;
+    const current = this.domains[idx];
+    const nextName =
+      patch.name !== undefined ? patch.name.trim() || current.name : current.name;
+    let nextKey = current.key;
+    if (patch.key !== undefined) {
+      const normalized = normalizeDomainKey(patch.key);
+      if (!isValidDomainKey(normalized)) {
+        this.showToast('Domain key must be 2–5 letters or numbers', false);
+        return false;
+      }
+      if (this.domains.some((d) => d.id !== domainId && d.key === normalized)) {
+        this.showToast(`Domain key "${normalized}" is already in use`, false);
+        return false;
+      }
+      nextKey = normalized;
+    }
+
+    const now = Date.now();
+    const previousDomains = toJS(this.domains);
+    const previousIssues: IssueData[] = [];
+    const keyChanged = nextKey !== current.key;
+
+    this.domains = this.domains.map((d) =>
+      d.id === domainId
+        ? {
+            ...d,
+            name: nextName,
+            key: nextKey,
+            color: patch.color ?? d.color,
+            icon: patch.icon === undefined ? d.icon : patch.icon,
+            description:
+              patch.description === undefined
+                ? d.description
+                : patch.description.trim() || undefined,
+            updatedAt: now,
+          }
+        : d
+    );
+
+    if (keyChanged) {
+      for (const issue of this.issuesById.values()) {
+        if (issue.domainId === domainId) {
+          const updatedIdent = renameIdentifierPrefix(
+            issue.identifier,
+            current.key,
+            nextKey
+          );
+          if (updatedIdent !== issue.identifier) {
+            previousIssues.push(issue.toJSON());
+            const prevAliases = new Set(issue.previousIdentifiers);
+            prevAliases.add(issue.identifier);
+            issue.previousIdentifiers = Array.from(prevAliases);
+            issue.identifier = updatedIdent;
+            issue.updatedAt = now;
+            this.dirtyQueue.set(issue.id, issue.toJSON());
+          }
+        }
+      }
+      if (previousIssues.length > 0) this.scheduleFlush();
+    }
+
+    this.undoStack = [
+      ...this.undoStack.slice(-24),
+      {
+        label: keyChanged
+          ? `Renamed domain key ${current.key} → ${nextKey}`
+          : `Updated domain ${nextName}`,
+        previousIssues,
+        previousDomains,
+      },
+    ];
+    this.saveAndSyncDomains();
+    this.showToast(`Updated domain ${nextName}`, true);
+    return true;
+  }
+
+  moveDomain(domainId: string, direction: 'up' | 'down'): boolean {
+    const sorted = this.orderedDomains;
+    const idx = sorted.findIndex((d) => d.id === domainId);
+    if (idx === -1) return false;
+    const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= sorted.length) return false;
+    const reordered = [...sorted];
+    const [item] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, item);
+    const now = Date.now();
+    this.domains = reordered.map((d, i) => ({ ...d, position: i, updatedAt: now }));
+    this.saveAndSyncDomains();
+    return true;
+  }
+
+  setDefaultDomain(domainId: string): boolean {
+    const target = this.domainsById.get(domainId);
+    if (!target || target.isDefault) return false;
+    const now = Date.now();
+    this.domains = this.domains.map((d) => ({
+      ...d,
+      isDefault: d.id === domainId ? true : undefined,
+      updatedAt: now,
+    }));
+    this.saveAndSyncDomains();
+    this.showToast(`Set ${target.name} as default domain`, false);
+    return true;
+  }
+
+  deleteDomain(
+    domainId: string,
+    options?: {
+      targetDomainId?: string;
+      labelPolicy?: 'move' | 'promote';
+    }
+  ): boolean {
+    if (this.domains.length <= 1) {
+      this.showToast('At least one domain is required', false);
+      return false;
+    }
+    const target = this.domainsById.get(domainId);
+    if (!target) return false;
+
+    const counts = this.domainCounts(domainId);
+    const fallbackDomain =
+      (options?.targetDomainId &&
+      options.targetDomainId !== domainId &&
+      this.domainsById.has(options.targetDomainId)
+        ? this.domainsById.get(options.targetDomainId)
+        : null) ??
+      this.orderedDomains.find((d) => d.id !== domainId);
+    if (!fallbackDomain) return false;
+
+    if ((counts.issues > 0 || counts.projects > 0) && !options?.targetDomainId) {
+      this.showToast('Select a target domain to reassign existing items', false);
+      return false;
+    }
+
+    const labelPolicy = options?.labelPolicy ?? 'promote';
+    const now = Date.now();
+    const previousDomains = toJS(this.domains);
+    const previousProjects = toJS(this.projects);
+    const previousWorkflowStates = toJS(this.workflowStates);
+    const previousLabels = toJS(this.labels);
+    const previousLabelGroups = toJS(this.labelGroups);
+    const previousCustomViews = toJS(this.customViews);
+    const previousIssues: IssueData[] = [];
+
+    const targetStates = this.workflowStates.filter(
+      (s) => (s.domainId ?? this.defaultDomainId) === fallbackDomain.id
+    );
+    const nextFallbackDefault = target.isDefault ? fallbackDomain.id : null;
+
+    let nextSeq = fallbackDomain.nextIssueNumber;
+
+    // Reassign issues + map statuses by canonical category + preserve identifier alias
+    for (const issue of this.issuesById.values()) {
+      if (issue.domainId === domainId) {
+        previousIssues.push(issue.toJSON());
+        const cat = issue.statusCategory;
+        const mappedState = pickStateForCategory(
+          targetStates.length > 0 ? targetStates : DEFAULT_WORKFLOW_STATES,
+          cat
+        );
+        const aliases = new Set(issue.previousIdentifiers);
+        aliases.add(issue.identifier);
+        issue.previousIdentifiers = Array.from(aliases);
+        issue.domainId = fallbackDomain.id;
+        issue.identifier = `${fallbackDomain.key}-${nextSeq++}`;
+        if (mappedState) issue.status = mappedState.id;
+        issue.updatedAt = now;
+        this.dirtyQueue.set(issue.id, issue.toJSON());
+      }
+    }
+
+    // Reassign projects
+    this.projects = this.projects.map((p) =>
+      (p.domainId ?? this.defaultDomainId) === domainId
+        ? { ...p, domainId: fallbackDomain.id, updatedAt: now }
+        : p
+    );
+
+    // Move or promote domain-scoped label groups & labels
+    this.labelGroups = this.labelGroups.map((g) =>
+      g.domainId === domainId
+        ? { ...g, domainId: labelPolicy === 'move' ? fallbackDomain.id : null }
+        : g
+    );
+    this.labels = this.labels.map((l) =>
+      l.domainId === domainId
+        ? { ...l, domainId: labelPolicy === 'move' ? fallbackDomain.id : null }
+        : l
+    );
+
+    // Remove deleted domain's workflow states & keep remaining valid
+    this.workflowStates = this.workflowStates.filter(
+      (s) => (s.domainId ?? this.defaultDomainId) !== domainId
+    );
+    if (this.workflowStates.length === 0) {
+      this.workflowStates = createWorkflowStatesForDomain(
+        fallbackDomain.id,
+        DEFAULT_WORKFLOW_STATES,
+        true
+      );
+    }
+
+    // Graceful fallback for custom views pinned to deleted domain
+    this.customViews = this.customViews.map((cv) =>
+      cv.domainId === domainId ? { ...cv, domainId: null } : cv
+    );
+    this.savedProjectViews = this.savedProjectViews.map((sv) =>
+      sv.domainId === domainId ? { ...sv, domainId: null } : sv
+    );
+
+    // Remove domain and shift default + nextIssueNumber
+    this.domains = this.domains
+      .filter((d) => d.id !== domainId)
+      .map((d) =>
+        d.id === fallbackDomain.id
+          ? {
+              ...d,
+              nextIssueNumber: nextSeq,
+              ...(nextFallbackDefault ? { isDefault: true } : {}),
+              updatedAt: now,
+            }
+          : d
+      );
+
+    if (this.activeDomainId === domainId) {
+      this.activeDomainId = null;
+    }
+
+    this.undoStack = [
+      ...this.undoStack.slice(-24),
+      {
+        label: `Deleted domain ${target.name}`,
+        previousIssues,
+        previousDomains,
+        previousProjects,
+        previousWorkflowStates,
+        previousLabels,
+        previousLabelGroups,
+        previousCustomViews,
+      },
+    ];
+
+    this.saveAndSyncDomains();
+    this.saveAndSyncProjects();
+    this.saveAndSyncWorkflowStates();
+    this.saveAndSyncLabels();
+    this.saveAndSyncLabelGroups();
+    this.saveAndSyncCustomViews();
+    if (previousIssues.length > 0) this.scheduleFlush();
+    this.reconcileSelectionAndCursor();
+    this.showToast(
+      counts.issues > 0 || counts.projects > 0
+        ? `Deleted ${target.name} · moved items to ${fallbackDomain.name}`
+        : `Deleted domain ${target.name}`,
+      true
+    );
+    return true;
+  }
+
+  moveIssuesToDomain(issueIds: string[], targetDomainId: string): number {
+    const targetDomain = this.domainsById.get(targetDomainId);
+    if (!targetDomain) return 0;
+
+    const toMove = issueIds
+      .map((id) => this.issuesById.get(id))
+      .filter((i): i is IssueModel => i !== undefined && i.domainId !== targetDomainId);
+    if (toMove.length === 0) return 0;
+
+    const now = Date.now();
+    const previousIssues: IssueData[] = [];
+    const previousDomains = toJS(this.domains);
+    const targetStates = this.workflowStatesForDomain(targetDomainId);
+    let nextSeq = targetDomain.nextIssueNumber;
+
+    for (const issue of toMove) {
+      previousIssues.push(issue.toJSON());
+      const cat = issue.statusCategory;
+      const mapped = pickStateForCategory(targetStates, cat);
+      const aliases = new Set(issue.previousIdentifiers);
+      aliases.add(issue.identifier);
+      issue.previousIdentifiers = Array.from(aliases);
+      issue.domainId = targetDomainId;
+      issue.identifier = `${targetDomain.key}-${nextSeq++}`;
+      if (mapped) issue.status = mapped.id;
+      issue.labels = sanitizeLabelIdsForDomain(
+        issue.labels,
+        this.labelsById,
+        targetDomainId
+      );
+      issue.updatedAt = now;
+      this.dirtyQueue.set(issue.id, issue.toJSON());
+    }
+
+    this.domains = this.domains.map((d) =>
+      d.id === targetDomainId
+        ? { ...d, nextIssueNumber: nextSeq, updatedAt: now }
+        : d
+    );
+    this.saveAndSyncDomains();
+    this.undoStack = [
+      ...this.undoStack.slice(-24),
+      {
+        label:
+          toMove.length === 1
+            ? `Moved ${toMove[0].identifier} to ${targetDomain.name}`
+            : `Moved ${toMove.length} issues to ${targetDomain.name}`,
+        previousIssues,
+        previousDomains,
+      },
+    ];
+    this.scheduleFlush();
+    this.reconcileSelectionAndCursor();
+    this.showToast(
+      `Moved ${toMove.length} issue${toMove.length === 1 ? '' : 's'} to ${targetDomain.name}`,
+      true
+    );
+    return toMove.length;
+  }
+
+  requestMoveProjectToDomain(projectId: string, targetDomainId: string) {
+    const project = this.projectsById.get(projectId);
+    const targetDomain = this.domainsById.get(targetDomainId);
+    if (!project || !targetDomain) return;
+    if ((project.domainId ?? this.defaultDomainId) === targetDomainId) return;
+    const issueCount = Array.from(this.issuesById.values()).filter(
+      (i) => i.projectId === projectId && i.domainId !== targetDomainId
+    ).length;
+    if (issueCount > 0) {
+      this.pendingMoveProjectDomain = { projectId, targetDomainId };
+    } else {
+      this.moveProjectToDomain(projectId, targetDomainId, false);
+    }
+  }
+
+  clearPendingMoveProjectDomain() {
+    this.pendingMoveProjectDomain = null;
+  }
+
+  moveProjectToDomain(
+    projectId: string,
+    targetDomainId: string,
+    includeIssues = false
+  ): boolean {
+    const project = this.projectsById.get(projectId);
+    const targetDomain = this.domainsById.get(targetDomainId);
+    if (!project || !targetDomain) return false;
+    this.pendingMoveProjectDomain = null;
+
+    const now = Date.now();
+    const previousProjects = toJS(this.projects);
+    const previousDomains = toJS(this.domains);
+    const previousIssues: IssueData[] = [];
+
+    this.projects = this.projects.map((p) =>
+      p.id === projectId
+        ? {
+            ...p,
+            domainId: targetDomainId,
+            labels: sanitizeLabelIdsForDomain(p.labels, this.labelsById, targetDomainId),
+            updatedAt: now,
+          }
+        : p
+    );
+
+    let movedIssuesCount = 0;
+    if (includeIssues) {
+      const targetStates = this.workflowStatesForDomain(targetDomainId);
+      let nextSeq = targetDomain.nextIssueNumber;
+      for (const issue of this.issuesById.values()) {
+        if (issue.projectId === projectId && issue.domainId !== targetDomainId) {
+          previousIssues.push(issue.toJSON());
+          const mapped = pickStateForCategory(targetStates, issue.statusCategory);
+          const aliases = new Set(issue.previousIdentifiers);
+          aliases.add(issue.identifier);
+          issue.previousIdentifiers = Array.from(aliases);
+          issue.domainId = targetDomainId;
+          issue.identifier = `${targetDomain.key}-${nextSeq++}`;
+          if (mapped) issue.status = mapped.id;
+          issue.labels = sanitizeLabelIdsForDomain(
+            issue.labels,
+            this.labelsById,
+            targetDomainId
+          );
+          issue.updatedAt = now;
+          this.dirtyQueue.set(issue.id, issue.toJSON());
+          movedIssuesCount++;
+        }
+      }
+      if (movedIssuesCount > 0) {
+        this.domains = this.domains.map((d) =>
+          d.id === targetDomainId
+            ? { ...d, nextIssueNumber: nextSeq, updatedAt: now }
+            : d
+        );
+        this.saveAndSyncDomains();
+        this.scheduleFlush();
+      }
+    }
+
+    this.undoStack = [
+      ...this.undoStack.slice(-24),
+      {
+        label: `Moved project ${project.name} to ${targetDomain.name}`,
+        previousIssues,
+        previousProjects,
+        previousDomains,
+      },
+    ];
+    this.saveAndSyncProjects();
+    this.showToast(
+      movedIssuesCount > 0
+        ? `Moved ${project.name} and ${movedIssuesCount} issues to ${targetDomain.name}`
+        : `Moved ${project.name} to ${targetDomain.name}`,
+      true
+    );
+    return true;
   }
 
   // Domain Mutations: Projects & Milestones
@@ -4330,6 +5162,7 @@ export class WorkspaceStore {
       | string
       | {
           name: string;
+          domainId?: string | null;
           color?: string;
           icon?: string | null;
           description?: string;
@@ -4347,10 +5180,17 @@ export class WorkspaceStore {
       typeof input === 'string' ? { name: input, color: colorArg } : input;
     const trimmed = opts.name.trim();
     if (!trimmed) return null;
+    const resolvedDomainId =
+      (opts.domainId && this.domainsById.has(opts.domainId)
+        ? opts.domainId
+        : null) ??
+      this.activeDomainId ??
+      this.defaultDomainId;
     const now = Date.now();
     const project: Project = {
       id: `proj_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       name: trimmed,
+      domainId: resolvedDomainId,
       color: opts.color ?? '#5E6AD2',
       icon: opts.icon?.trim() ? opts.icon.trim() : pickRandomDefaultProjectIcon(),
       description: opts.description?.trim() ?? '',
@@ -4359,7 +5199,9 @@ export class WorkspaceStore {
       priority: opts.priority ?? 'none',
       health: opts.health ?? null,
       targetDate: opts.targetDate ?? null,
-      labels: opts.labels ? [...opts.labels] : [],
+      labels: opts.labels
+        ? sanitizeLabelIdsForDomain(opts.labels, this.labelsById, resolvedDomainId)
+        : [],
       milestones: opts.milestones ? opts.milestones.map((m) => ({ ...m })) : [],
       archived: false,
       updatedAt: now,
@@ -4825,14 +5667,18 @@ export class WorkspaceStore {
   createLabelGroup(
     name: string,
     scope: LabelScope = 'issue',
-    exclusive = true
+    exclusive = true,
+    domainId: string | null = null
   ): LabelGroupDef | null {
     const trimmed = name.trim();
     if (!trimmed) return null;
+    const validDomainId =
+      domainId && this.domainsById.has(domainId) ? domainId : null;
     const group: LabelGroupDef = {
       id: `lgrp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       name: trimmed,
       scope,
+      domainId: validDomainId,
       exclusive,
     };
     this.labelGroups = [...this.labelGroups, group];
@@ -4843,23 +5689,42 @@ export class WorkspaceStore {
 
   updateLabelGroup(
     id: string,
-    patch: { name?: string; exclusive?: boolean }
+    patch: { name?: string; exclusive?: boolean; domainId?: string | null }
   ) {
     const idx = this.labelGroups.findIndex((g) => g.id === id);
     if (idx === -1) return;
     const current = this.labelGroups[idx];
+    const nextDomainId =
+      patch.domainId === undefined
+        ? current.domainId ?? null
+        : patch.domainId && this.domainsById.has(patch.domainId)
+          ? patch.domainId
+          : null;
     const next: LabelGroupDef = {
       ...current,
       name:
         patch.name !== undefined
           ? patch.name.trim() || current.name
           : current.name,
+      domainId: nextDomainId,
       exclusive: patch.exclusive ?? current.exclusive,
     };
     const updated = [...this.labelGroups];
     updated[idx] = next;
     this.labelGroups = updated;
     this.saveAndSyncLabelGroups();
+    // Enforce label-group domain consistency
+    if (patch.domainId !== undefined && nextDomainId !== (current.domainId ?? null)) {
+      let labelsChanged = false;
+      this.labels = this.labels.map((l) => {
+        if (l.groupId === id && (l.domainId ?? null) !== nextDomainId) {
+          labelsChanged = true;
+          return { ...l, domainId: nextDomainId };
+        }
+        return l;
+      });
+      if (labelsChanged) this.saveAndSyncLabels();
+    }
     this.showToast(`Updated label group ${next.name}`, false);
   }
 
@@ -4897,19 +5762,24 @@ export class WorkspaceStore {
     name: string,
     color = '#5E6AD2',
     scope: LabelScope = 'issue',
-    groupId: string | null = null
+    groupId: string | null = null,
+    domainId: string | null = null
   ): LabelDef | null {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const validGroup =
-      groupId && this.labelGroupsById.get(groupId)?.scope === scope
-        ? groupId
+    const grp = groupId ? this.labelGroupsById.get(groupId) : null;
+    const validGroup = grp && grp.scope === scope ? grp.id : null;
+    const resolvedDomainId = validGroup
+      ? grp?.domainId ?? null
+      : domainId && this.domainsById.has(domainId)
+        ? domainId
         : null;
     const label: LabelDef = {
       id: `${scope === 'project' ? 'plbl' : 'lbl'}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       name: trimmed,
       color,
       scope,
+      domainId: resolvedDomainId,
       groupId: validGroup,
     };
     this.labels = [...this.labels, label];
@@ -4920,16 +5790,26 @@ export class WorkspaceStore {
 
   updateLabel(
     id: string,
-    patch: { name?: string; color?: string; groupId?: string | null }
+    patch: { name?: string; color?: string; groupId?: string | null; domainId?: string | null }
   ) {
     const idx = this.labels.findIndex((l) => l.id === id);
     if (idx === -1) return;
     const current = this.labels[idx];
-    const nextGroupId =
+    const targetGrp =
       patch.groupId === undefined
-        ? current.groupId ?? null
-        : patch.groupId && this.labelGroupsById.get(patch.groupId)?.scope === current.scope
-          ? patch.groupId
+        ? current.groupId
+          ? this.labelGroupsById.get(current.groupId)
+          : null
+        : patch.groupId
+          ? this.labelGroupsById.get(patch.groupId)
+          : null;
+    const nextGroupId = targetGrp && targetGrp.scope === current.scope ? targetGrp.id : null;
+    const nextDomainId = nextGroupId
+      ? targetGrp?.domainId ?? null
+      : patch.domainId === undefined
+        ? current.domainId ?? null
+        : patch.domainId && this.domainsById.has(patch.domainId)
+          ? patch.domainId
           : null;
     const next: LabelDef = {
       ...current,
@@ -4938,6 +5818,7 @@ export class WorkspaceStore {
           ? patch.name.trim() || current.name
           : current.name,
       color: patch.color ?? current.color,
+      domainId: nextDomainId,
       groupId: nextGroupId,
     };
     const updated = [...this.labels];
@@ -5038,6 +5919,7 @@ export class WorkspaceStore {
   createWorkflowState(input: {
     name: string;
     category: StatusCategory;
+    domainId?: string;
     color?: string;
     description?: string;
   }): WorkflowStateDef | null {
@@ -5048,7 +5930,15 @@ export class WorkspaceStore {
       return null;
     }
 
-    const inCat = this.workflowStatesByCategory(input.category);
+    const resolvedDomainId =
+      input.domainId && this.domainsById.has(input.domainId)
+        ? input.domainId
+        : this.defaultDomainId;
+    const inCat = this.workflowStates.filter(
+      (s) =>
+        s.category === input.category &&
+        (s.domainId ?? this.defaultDomainId) === resolvedDomainId
+    );
     const maxPos = inCat.reduce((m, s) => Math.max(m, s.position), -1);
     const baseSlug = trimmed
       .toLowerCase()
@@ -5077,6 +5967,7 @@ export class WorkspaceStore {
     const created: WorkflowStateDef = {
       id,
       name: trimmed,
+      domainId: resolvedDomainId,
       color: input.color ?? STATUS_CATEGORY_META[input.category].defaultColor,
       category: input.category,
       position: maxPos + 1,
@@ -5161,7 +6052,8 @@ export class WorkspaceStore {
   moveWorkflowState(id: string, direction: -1 | 1): boolean {
     const target = this.workflowStatesById.get(id);
     if (!target) return false;
-    const inCat = this.workflowStatesByCategory(target.category);
+    const domainId = target.domainId ?? this.defaultDomainId;
+    const inCat = this.workflowStatesByCategory(target.category, domainId);
     const curIdx = inCat.findIndex((s) => s.id === id);
     const nextIdx = curIdx + direction;
     if (curIdx === -1 || nextIdx < 0 || nextIdx >= inCat.length) return false;
@@ -5190,12 +6082,16 @@ export class WorkspaceStore {
       this.showToast('Default issue status must belong to Backlog, Unstarted, or Started', false);
       return false;
     }
+    const targetDomainId = target.domainId ?? this.defaultDomainId;
     const now = Date.now();
-    this.workflowStates = this.workflowStates.map((s) => ({
-      ...s,
-      isDefault: s.id === id ? true : undefined,
-      updatedAt: s.id === id || s.isDefault ? now : s.updatedAt,
-    }));
+    this.workflowStates = this.workflowStates.map((s) => {
+      if ((s.domainId ?? this.defaultDomainId) !== targetDomainId) return s;
+      return {
+        ...s,
+        isDefault: s.id === id ? true : undefined,
+        updatedAt: s.id === id || s.isDefault ? now : s.updatedAt,
+      };
+    });
     this.saveAndSyncWorkflowStates();
     this.showToast(`Set "${target.name}" as default status`, false);
     return true;
@@ -5204,7 +6100,8 @@ export class WorkspaceStore {
   deleteWorkflowState(id: string): boolean {
     const target = this.workflowStatesById.get(id);
     if (!target) return false;
-    const sameCat = this.workflowStatesByCategory(target.category);
+    const targetDomainId = target.domainId ?? this.defaultDomainId;
+    const sameCat = this.workflowStatesByCategory(target.category, targetDomainId);
     if (sameCat.length <= 1) {
       this.showToast('Each category must keep at least one status', false);
       return false;
@@ -5491,6 +6388,11 @@ export class WorkspaceStore {
       });
     }
 
+    if (entry.previousDomains) {
+      this.domains = resolveDomainList(entry.previousDomains, DEFAULT_DOMAINS);
+      this.saveAndSyncDomains();
+    }
+
     if (entry.previousProjects) {
       this.projects = entry.previousProjects.map(normalizeProject);
       this.saveAndSyncProjects();
@@ -5627,18 +6529,18 @@ export class WorkspaceStore {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 44);
-    return `${issue.id.toLowerCase()}${slug ? `-${slug}` : ''}`;
+    return `${issue.identifier.toLowerCase()}${slug ? `-${slug}` : ''}`;
   }
 
   getIssueShareUrl(issue: IssueModel): string {
-    if (typeof window === 'undefined') return `#issue=${issue.id}`;
-    return `${window.location.origin}${window.location.pathname}#issue=${encodeURIComponent(issue.id)}`;
+    if (typeof window === 'undefined') return `#issue=${issue.identifier}`;
+    return `${window.location.origin}${window.location.pathname}#issue=${encodeURIComponent(issue.identifier)}`;
   }
 
   copyIssueId(id: string) {
     const issue = this.issuesById.get(id);
     if (!issue) return;
-    this.copyText(issue.id, issue.id);
+    this.copyText(issue.identifier, issue.identifier);
   }
 
   copyIssueBranch(id: string) {
@@ -5661,6 +6563,7 @@ export class WorkspaceStore {
     return {
       version: 2,
       exportedAt: Date.now(),
+      domains: toJS(this.domains),
       projects: toJS(this.projects),
       workflowStates: toJS(this.workflowStates),
       projectStatuses: toJS(this.projectStatuses),
@@ -5677,11 +6580,12 @@ export class WorkspaceStore {
 
   async importWorkspaceJson(rawSnapshot: unknown) {
     const snapshot = validateWorkspaceSnapshot(rawSnapshot);
+    const domains = resolveDomainList(snapshot.domains, DEFAULT_DOMAINS);
     const projects = snapshot.projects.map(normalizeProject);
     const workflowStates =
       snapshot.workflowStates && snapshot.workflowStates.length > 0
         ? snapshot.workflowStates.map((s, idx) => normalizeWorkflowState(s, idx))
-        : DEFAULT_WORKFLOW_STATES.map((s) => ({ ...s }));
+        : DEFAULT_WORKFLOW_STATES.map((s, idx) => normalizeWorkflowState(s, idx));
     const labels =
       snapshot.labels !== undefined
         ? snapshot.labels.map(normalizeLabel)
@@ -5719,7 +6623,8 @@ export class WorkspaceStore {
       workflowStates,
       issueTemplates,
       projectTemplates,
-      projectStatuses
+      projectStatuses,
+      domains
     );
     runInAction(() => {
       this.hydrate(
@@ -5733,13 +6638,15 @@ export class WorkspaceStore {
         workflowStates,
         issueTemplates,
         projectTemplates,
-        projectStatuses
+        projectStatuses,
+        domains
       );
       this.showToast(`Imported ${issues.length} issues`, false);
     });
     this.syncChannel.post({
       type: 'REPLACE_WORKSPACE',
       issues,
+      domains,
       projects,
       workflowStates,
       projectStatuses,
@@ -5761,10 +6668,12 @@ export class WorkspaceStore {
     this.contextMenu = null;
     this.selectedIds.clear();
     this.cancelInlineRename();
+    this.activeDomainId = null;
     const emptyProjects = [...DEFAULT_PROJECTS];
     const defaultStates = DEFAULT_WORKFLOW_STATES.map((s) => ({ ...s }));
     const defaultLabels = [...ALL_DEFAULT_LABELS];
     const defaultLabelGroups = [...DEFAULT_LABEL_GROUPS];
+    const defaultDomains = DEFAULT_DOMAINS.map((d) => ({ ...d, nextIssueNumber: 1 }));
     await replaceWorkspaceDatabase(
       [],
       emptyProjects,
@@ -5773,7 +6682,11 @@ export class WorkspaceStore {
       {},
       defaultLabelGroups,
       [],
-      defaultStates
+      defaultStates,
+      DEFAULT_ISSUE_TEMPLATES,
+      DEFAULT_PROJECT_TEMPLATES,
+      DEFAULT_PROJECT_STATUSES,
+      defaultDomains
     );
     runInAction(() => {
       this.hydrate(
@@ -5784,7 +6697,11 @@ export class WorkspaceStore {
         {},
         defaultLabelGroups,
         [],
-        defaultStates
+        defaultStates,
+        DEFAULT_ISSUE_TEMPLATES,
+        DEFAULT_PROJECT_TEMPLATES,
+        DEFAULT_PROJECT_STATUSES,
+        defaultDomains
       );
       this.showToast('Cleared workspace for solo use', false);
     });
@@ -5798,6 +6715,7 @@ export class WorkspaceStore {
       favorites: [],
       customViews: [],
       viewConfigs: {},
+      domains: defaultDomains,
       senderId: TAB_SENDER_ID,
     });
   }
@@ -5809,8 +6727,10 @@ export class WorkspaceStore {
     this.contextMenu = null;
     this.selectedIds.clear();
     this.cancelInlineRename();
+    this.activeDomainId = null;
     const seeded = generateSeedIssues(1000);
     const defaultStates = DEFAULT_WORKFLOW_STATES.map((s) => ({ ...s }));
+    const defaultDomains = DEFAULT_DOMAINS.map((d) => ({ ...d }));
     await replaceWorkspaceDatabase(
       seeded,
       DEFAULT_PROJECTS,
@@ -5819,7 +6739,11 @@ export class WorkspaceStore {
       {},
       DEFAULT_LABEL_GROUPS,
       [],
-      defaultStates
+      defaultStates,
+      DEFAULT_ISSUE_TEMPLATES,
+      DEFAULT_PROJECT_TEMPLATES,
+      DEFAULT_PROJECT_STATUSES,
+      defaultDomains
     );
     runInAction(() => {
       this.hydrate(
@@ -5830,7 +6754,11 @@ export class WorkspaceStore {
         {},
         DEFAULT_LABEL_GROUPS,
         [],
-        defaultStates
+        defaultStates,
+        DEFAULT_ISSUE_TEMPLATES,
+        DEFAULT_PROJECT_TEMPLATES,
+        DEFAULT_PROJECT_STATUSES,
+        defaultDomains
       );
       this.showToast('Loaded 1,000 sample issues', false);
     });
@@ -5844,6 +6772,7 @@ export class WorkspaceStore {
       favorites: [],
       customViews: [],
       viewConfigs: {},
+      domains: defaultDomains,
       senderId: TAB_SENDER_ID,
     });
   }
@@ -6064,6 +6993,7 @@ export class WorkspaceStore {
       viewConfigs = {},
       issueTemplates = local.issueTemplates,
       projectTemplates = local.projectTemplates,
+      domains = local.domains ?? DEFAULT_DOMAINS,
     } = summary.merged;
 
     this.dirtyQueue.clear();
@@ -6084,7 +7014,8 @@ export class WorkspaceStore {
       workflowStates,
       issueTemplates,
       projectTemplates,
-      projectStatuses
+      projectStatuses,
+      domains
     );
     runInAction(() => {
       this.hydrate(
@@ -6098,7 +7029,8 @@ export class WorkspaceStore {
         workflowStates,
         issueTemplates,
         projectTemplates,
-        projectStatuses
+        projectStatuses,
+        domains
       );
       const changes =
         summary.addedIssues +
